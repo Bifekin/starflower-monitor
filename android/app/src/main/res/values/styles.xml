@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="FarmTheme" parent="FarmThemeLight" />
+    <style name="FarmThemeLight" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">#21684F</item>
+        <item name="android:colorControlHighlight">#2021684F</item>
+        <item name="android:windowBackground">#F2F6F3</item>
+        <item name="android:statusBarColor">#F2F6F3</item>
+        <item name="android:navigationBarColor">#F2F6F3</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <style name="FarmThemeDark" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">#8ED5B5</item>
+        <item name="android:colorControlHighlight">#408ED5B5</item>
+        <item name="android:colorBackground">#101A16</item>
+        <item name="android:colorBackgroundFloating">#1B2922</item>
+        <item name="android:textColorPrimary">#E2EEE6</item>
+        <item name="android:textColorSecondary">#A4B9AD</item>
+        <item name="android:windowBackground">#101A16</item>
+        <item name="android:statusBarColor">#101A16</item>
+        <item name="android:navigationBarColor">#101A16</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

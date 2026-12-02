@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>我的农场</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body><main>
+<header><div class="mark">✦</div><div><h1>我的农场</h1><p>远程看看每一株生长</p></div><span id="connection" class="badge">待连接</span></header>
+<section id="login" class="card"><h2>查看农场</h2><p>填写服务器的查看码，即可读取平板上传的最新数据。</p><form id="connect"><label for="token">查看码</label><input id="token" type="password" autocomplete="off" maxlength="256" required><button type="submit">连接农场</button></form><p class="note">查看码仅保留在当前页面内存中。此页不会操作游戏。</p></section>
+<section id="dashboard" hidden><div class="controls"><label>平板<select id="device"></select></label><button id="refresh" class="secondary">刷新</button><button id="disconnect" class="secondary">退出</button></div><div id="summary" class="card"></div><div id="plants"></div></section>
+<p id="notice" role="status"></p><footer>重量 <b class="weight">蓝色</b> · 成熟度 <b class="maturity">绿色</b> · 估重 <b class="estimate">紫色</b><br>显示的是最后上传的读数，请留意读取时间。</footer>
+</main></body></html>

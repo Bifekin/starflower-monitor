@@ -1,0 +1,69 @@
+package com.starflower.monitor;
+
+import org.json.*;
+import java.util.*;
+
+/** Versioned event protocol, independent of snapshots, display parsing and mail. */
+final class FruitAlert {
+    static final long TTL=15*60*1000L;
+    static String cursor(String value)throws JSONException {
+        if(!value.matches("[a-f0-9]{32}:[0-9]{1,18}"))throw new JSONException("Invalid alert cursor");
+        return value;
+    }
+    static JSONObject create(String device,String deviceName,String plant,String name,String slot,double kg,double percent,double estimate,double threshold,long at)throws JSONException {
+        return new JSONObject().put("schema",1).put("kind","large_fruit").put("eventId",UUID.randomUUID().toString())
+            .put("deviceId",device).put("deviceName",deviceName).put("plantId",plant).put("plantName",name).put("slot",slot)
+            .put("weight",kg).put("maturity",percent).put("estimate",estimate).put("threshold",threshold).put("observedAt",at);
+    }
+    static JSONObject node(String device,String deviceName,String plant,String name,String slot,double percent,long at)throws JSONException {
+        if(!node(percent))throw new JSONException("Invalid maturity node");
+        return new JSONObject().put("schema",1).put("kind","maturity_node").put("eventId",UUID.randomUUID().toString())
+            .put("deviceId",device).put("deviceName",deviceName).put("plantId",plant).put("plantName",name).put("slot",slot)
+            .put("maturity",percent).put("observedAt",at);
+    }
+    static boolean node(double p){return p>=9&&p<=99&&p==Math.floor(p)&&((int)p)%10==9;}
+    static JSONObject node(String device,String deviceName,String plant,String name,String slot,double kg,double percent,double estimate,long at)throws JSONException {
+        return node(device,deviceName,plant,name,slot,percent,at).put("weight",kg).put("estimate",estimate);
+    }
+    static String text(JSONObject event,String key,int limit)throws JSONException {
+        Object raw=event.get(key);if(!(raw instanceof String))throw new JSONException("Invalid text");String value=(String)raw;
+        if(value.isEmpty()||value.length()>limit)throw new JSONException("Invalid text");
+        for(int i=0;i<value.length();i++)if(Character.isISOControl(value.charAt(i)))throw new JSONException("Invalid text");
+        return value;
+    }
+    static double number(JSONObject event,String key,double max)throws JSONException {
+        Object raw=event.get(key);if(!(raw instanceof Number))throw new JSONException("Invalid number");double value=((Number)raw).doubleValue();
+        if(!Double.isFinite(value)||value<0||value>max)throw new JSONException("Invalid number");return value;
+    }
+    static long integer(JSONObject event,String key)throws JSONException {
+        Object raw=event.get(key);if(!(raw instanceof Long)&&!(raw instanceof Integer))throw new JSONException("Invalid integer");long value=((Number)raw).longValue();if(value<0)throw new JSONException("Invalid integer");return value;
+    }
+    static final class Event {
+        final String id,deviceId,device,plant,slot;final boolean nodes;final double kg,percent,estimate,threshold;final long observed,received,sequence;
+        Event(JSONObject raw)throws JSONException {
+            String kind=raw.getString("kind");if(integer(raw,"schema")!=1||!("large_fruit".equals(kind)||"maturity_node".equals(kind)))throw new JSONException("Invalid event");nodes="maturity_node".equals(kind);
+            id=text(raw,"eventId",64);deviceId=text(raw,"deviceId",64);String plantId=text(raw,"plantId",64);
+            if(!id.matches("[A-Za-z0-9_-]+")||!deviceId.matches("[A-Za-z0-9_-]+")||!plantId.matches("[A-Za-z0-9_-]+"))throw new JSONException("Invalid identifier");
+            device=text(raw,"deviceName",60);plant=text(raw,"plantName",30);slot=text(raw,"slot",1);
+            if(!slot.matches("[A-D]"))throw new JSONException("Invalid slot");
+            percent=number(raw,"maturity",100);
+            if(nodes){if(!node(percent))throw new JSONException("Invalid maturity node");boolean hasWeight=raw.has("weight"),hasEstimate=raw.has("estimate");if(hasWeight!=hasEstimate)throw new JSONException("Incomplete node weight");kg=hasWeight?number(raw,"weight",1e9):Double.NaN;estimate=hasEstimate?number(raw,"estimate",1e12):Double.NaN;threshold=Double.NaN;}
+            else{kg=number(raw,"weight",1e9);estimate=number(raw,"estimate",1e12);threshold=number(raw,"threshold",1e12);if(percent>=100||estimate<=threshold)throw new JSONException("Invalid large fruit");}
+            observed=integer(raw,"observedAt");received=integer(raw,"receivedAt");sequence=integer(raw,"sequence");
+        }
+        boolean fresh(long now){return observed<=now+300000&&received<=now+300000&&now-observed<TTL&&now-received<TTL;}
+        String title(){return plant+" · 果实"+slot+(nodes?"达到"+(int)percent+"%":"发现大果");}
+        String body(){String value=nodes?(Double.isFinite(kg)?String.format(Locale.CHINA,"%s\n当前 %.1fkg · %.0f%% · 估重 %.2fkg\n节点提醒",device,kg,percent,estimate):device+"\n成熟度 "+(int)percent+"% · 节点提醒"):String.format(Locale.CHINA,"%s\n当前 %.1fkg · %.0f%% · 估重 %.2fkg\n超过设定 %.2fkg",device,kg,percent,estimate,threshold);return value+"\n测算："+LogTime.at(observed);}
+        String tag(){return "large-fruit:"+deviceId+":"+id;}
+    }
+    static final class Batch {
+        final String cursor;final long now;final boolean reset;final List<Event> events=new ArrayList<>();
+        Batch(String json)throws JSONException {
+            JSONObject raw=new JSONObject(json);cursor=FruitAlert.cursor(raw.getString("cursor"));now=integer(raw,"serverTime");
+            Object flag=raw.get("reset");if(!(flag instanceof Boolean))throw new JSONException("Invalid reset");reset=(Boolean)flag;
+            JSONArray list=raw.getJSONArray("alerts");if(list.length()>256)throw new JSONException("Too many alerts");
+            long last=-1,head=Long.parseLong(cursor.substring(cursor.indexOf(':')+1));Set<String> ids=new HashSet<>();
+            for(int i=0;i<list.length();i++){Event event=new Event(list.getJSONObject(i));if(event.sequence<=last||event.sequence>head||!ids.add(event.tag()))throw new JSONException("Invalid sequence");last=event.sequence;if(event.fresh(now))events.add(event);}
+        }
+    }
+}

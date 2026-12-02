@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <application android:name=".RuntimeDiagnostics" android:label="星球花观察器" android:icon="@drawable/ic_monitor" android:allowBackup="false" android:supportsRtl="true" android:theme="@style/FarmTheme">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity>
+        <activity android:name=".ViewerActivity" android:exported="false" />
+        <activity android:name=".StatisticsActivity" android:exported="false" />
+        <service android:name=".ViewerAlertService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled ongoing remote farm weight and maturity-node alert reception from the user's own HTTPS relay, with visible notification and stop control; continues when the viewer is backgrounded." />
+        </service>
+        <activity android:name=".CalibrationActivity" android:exported="false" android:screenOrientation="sensorLandscape" />
+        <service android:name=".MonitorService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:foregroundServiceType="specialUse" android:label="星球花本地画面检测">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started local screen OCR with persistent floating controls and notification; monitors selected game fruit while the user is in the game, until the user stops." />
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service"/>
+        </service>
+    </application>
+</manifest>

@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew Starflower IP HTTPS certificate
+
+[Service]
+Type=oneshot
+ExecStart=/opt/starflower-certbot/bin/certbot renew --cert-name starflower-ip --quiet --deploy-hook /opt/starflower-sync/deploy/renew-hook.sh
+Nice=10
+CPUQuota=25%
+MemoryMax=192M

@@ -1,0 +1,31 @@
+# Local tools and build outputs
+.idea/
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.idsig
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+# Secrets and runtime data
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite*
+*.db
+*.db-*
+*.log
+config.json
+starflower-sync.json
+state/
+backups/
+server/tests/tmp*/
