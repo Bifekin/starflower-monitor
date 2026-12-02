@@ -50,7 +50,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.s.mutate(self.op(r,note='字'*1000))['record']['note'],'字'*1000)
     def test_notes_migration_from_schema_one_keeps_ids_weights_epoch_and_old_changes(self):
         r=self.upload(capture(outcome='confirmed'));legacy=Path(self.folder.name)/'legacy';legacy.mkdir()
-        schema=Path(__file__).resolve().parents[2]/'outputs/starflower-cloud/source/harvest_schema.sql'
+        schema=Path(__file__).resolve().parents[1]/'harvest_schema.sql'
         old=schema.read_text(encoding='utf-8').replace("    note TEXT NOT NULL DEFAULT '' CHECK (length(note) <= 1000),\n",'')
         with closing(sqlite3.connect(legacy/'harvests.sqlite3')) as c:
             c.executescript(old);c.execute('ATTACH DATABASE ? AS original',(str(self.s.path),))
