@@ -220,11 +220,13 @@ public final class ScriptEngine {
             }
         }
         if(cropPixels==null||cropPixels.length<areaWidth*areaHeight||areaWidth<80||areaHeight<80)return false;
-        int x0=Math.max(0,Math.round(areaWidth*0.025f));
-        int x1=Math.min(areaWidth,Math.min(title.left,Math.round(areaWidth*0.155f)));
-        int y0=Math.max(0,title.top-Math.round(titleH*0.55f));
-        int y1=Math.min(areaHeight,title.bottom+Math.round(titleH*1.65f));
-        if(x1-x0<12||y1-y0<12)return false;
+        // Sample ONLY the tight top-left diagonal corner triangle of the card icon so centered golden
+        // artwork (such as 流星魔杖's yellow shooting star) never false-positives as an "活动" ribbon.
+        int x0=Math.max(0,Math.round(areaWidth*0.030f));
+        int x1=Math.min(areaWidth,Math.min(title.left,Math.round(areaWidth*0.105f)));
+        int y0=Math.max(0,title.top-Math.round(titleH*0.30f));
+        int y1=Math.min(areaHeight,title.bottom+Math.round(titleH*0.60f));
+        if(x1-x0<10||y1-y0<10)return false;
         int gold=0,total=0;
         for(int y=y0;y<y1;y+=2){
             int row=y*areaWidth;
@@ -235,7 +237,7 @@ public final class ScriptEngine {
                 total++;
             }
         }
-        return total>0&&(gold/(double)total)>=0.040;
+        return total>0&&(gold/(double)total)>=0.080;
     }
 
     /**
