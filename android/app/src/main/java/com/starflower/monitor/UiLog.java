@@ -25,6 +25,7 @@ public final class UiLog {
         if(s.contains("连续3分钟未确认"))return prefix+"管理页未找到，已降低检查频率";
         if(s.contains("已回到植株管理"))return "已回到管理页，恢复巡检";
         if(s.contains("正在加载本地识别模型"))return "监测已开始";
+        if(s.startsWith("自动工具")||s.startsWith("自动脚本"))return brief(s,50);
         if(s.contains("标定已保存"))return "标定已保存";
         if(s.contains("标定进度已保留"))return "标定进度已保留";
         if(s.contains("截图已保存"))return "截图已保存，可继续标定";

@@ -22,7 +22,9 @@ public final class PpOcr implements AutoCloseable {
         OrtSession recognitionSession=null,detectionSession=null;
         try {
             try(OrtSession.SessionOptions options=new OrtSession.SessionOptions()) {
-                options.setIntraOpNumThreads(2);options.setInterOpNumThreads(1);
+                int threads=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()/2));
+                options.setIntraOpNumThreads(threads);options.setInterOpNumThreads(1);
+                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
                 recognitionSession=env.createSession(recognition,options);detectionSession=env.createSession(detection,options);
             }
             rec=recognitionSession;det=detectionSession;
@@ -36,18 +38,35 @@ public final class PpOcr implements AutoCloseable {
         }
     }
     private static float[] normalize(int[] pixels,int sw,int sh,int w,int h,int contentWidth) {
-        float[] data=new float[3*w*h];
+        final int plane=w*h;
+        float[] data=new float[3*plane];
+        int[] x0s=new int[contentWidth],x1s=new int[contentWidth];
+        float[] fxs=new float[contentWidth];
+        float scaleX=sw/(float)contentWidth,scaleY=sh/(float)h;
+        for(int x=0;x<contentWidth;x++){
+            float sx=(x+.5f)*scaleX-.5f;
+            if(sx<0)sx=0;else if(sx>sw-1)sx=sw-1;
+            int x0=(int)sx;
+            x0s[x]=x0;x1s[x]=Math.min(sw-1,x0+1);fxs[x]=sx-x0;
+        }
+        final float inv127_5=1f/127.5f;
         for(int y=0;y<h;y++) {
-            double sy=Math.max(0,Math.min(sh-1,(y+.5)*sh/h-.5));int y0=(int)sy,y1=Math.min(sh-1,y0+1);double fy=sy-y0;
+            float sy=(y+.5f)*scaleY-.5f;
+            if(sy<0)sy=0;else if(sy>sh-1)sy=sh-1;
+            int y0=(int)sy,y1=Math.min(sh-1,y0+1);
+            float fy=sy-y0,invFy=1f-fy;
+            int row0=y0*sw,row1=y1*sw,dstRow=y*w;
             for(int x=0;x<contentWidth;x++) {
-                double sx=Math.max(0,Math.min(sw-1,(x+.5)*sw/contentWidth-.5));int x0=(int)sx,x1=Math.min(sw-1,x0+1);double fx=sx-x0;
-                int a=pixels[y0*sw+x0],b=pixels[y0*sw+x1],c=pixels[y1*sw+x0],d=pixels[y1*sw+x1];
-                for(int channel=0;channel<3;channel++) {
-                    int shift=channel*8;
-                    double top=((a>>shift)&255)*(1-fx)+((b>>shift)&255)*fx;
-                    double bottom=((c>>shift)&255)*(1-fx)+((d>>shift)&255)*fx;
-                    data[channel*w*h+y*w+x]=(float)((top*(1-fy)+bottom*fy)/127.5-1);
-                }
+                int x0=x0s[x],x1=x1s[x];
+                float fx=fxs[x],invFx=1f-fx;
+                int a=pixels[row0+x0],b=pixels[row0+x1],c=pixels[row1+x0],d=pixels[row1+x1];
+                int idx=dstRow+x;
+                float bTop=(a&255)*invFx+(b&255)*fx,bBot=(c&255)*invFx+(d&255)*fx;
+                float gTop=((a>>8)&255)*invFx+((b>>8)&255)*fx,gBot=((c>>8)&255)*invFx+((d>>8)&255)*fx;
+                float rTop=((a>>16)&255)*invFx+((b>>16)&255)*fx,rBot=((c>>16)&255)*invFx+((d>>16)&255)*fx;
+                data[idx]=(bTop*invFy+bBot*fy)*inv127_5-1f;
+                data[plane+idx]=(gTop*invFy+gBot*fy)*inv127_5-1f;
+                data[2*plane+idx]=(rTop*invFy+rBot*fy)*inv127_5-1f;
             }
         }
         return data;

@@ -1,6 +1,7 @@
 package com.starflower.monitor;
 
 import android.content.*;
+import android.content.pm.PackageInfo;
 import android.graphics.*;
 import java.io.*;
 import java.util.*;
@@ -8,14 +9,34 @@ import java.util.*;
 public final class OcrEngine implements AutoCloseable {
     private final PpOcr ocr;
     public OcrEngine(Context c) throws Exception {
-        ocr=new PpOcr(asset(c,"det.onnx").getPath(),asset(c,"rec.onnx").getPath());
+        this.ocr=open(c);
     }
-    private static File asset(Context c,String name) throws Exception {
+    private static PpOcr open(Context c) throws Exception {
+        try {
+            return new PpOcr(asset(c,"det.onnx",false).getPath(),asset(c,"rec.onnx",false).getPath());
+        }catch(Exception first){
+            // Self-heal if cached model files were truncated or corrupted.
+            try{return new PpOcr(asset(c,"det.onnx",true).getPath(),asset(c,"rec.onnx",true).getPath());}
+            catch(Exception ignored){throw first;}
+        }
+    }
+    private static long appVersion(Context c){
+        try{PackageInfo info=c.getPackageManager().getPackageInfo(c.getPackageName(),0);return info.getLongVersionCode();}
+        catch(Exception ignored){return 0;}
+    }
+    private static File asset(Context c,String name,boolean force) throws Exception {
         File out=new File(c.getFilesDir(),name);
-        if(!out.exists()) {
+        SharedPreferences prefs=c.getSharedPreferences("ocr_assets",Context.MODE_PRIVATE);
+        long version=appVersion(c);
+        String verKey="ver_"+name;
+        boolean stale=force||!out.isFile()||out.length()==0||prefs.getLong(verKey,-1)!=version;
+        if(stale) {
             File temporary=new File(c.getFilesDir(),name+".tmp");
-            try(InputStream in=c.getAssets().open(name);OutputStream stream=new FileOutputStream(temporary)) {byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)stream.write(b,0,n);}
+            try(InputStream in=c.getAssets().open(name);OutputStream stream=new FileOutputStream(temporary)) {
+                byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)stream.write(b,0,n);
+            }
             java.nio.file.Files.move(temporary.toPath(),out.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            prefs.edit().putLong(verKey,version).apply();
         }
         return out;
     }

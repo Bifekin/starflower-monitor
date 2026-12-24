@@ -22,6 +22,7 @@ public final class MonitorService extends AccessibilityService {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicLong generation=new AtomicLong();
     private final AtomicLong captureSequence=new AtomicLong();
+    private volatile long lastCaptureElapsed=0;
     private final CalibrationFlow calibration=new CalibrationFlow();
     private volatile boolean running=false,editingPlants=false;
     private volatile boolean capturing=false;
@@ -89,25 +90,72 @@ public final class MonitorService extends AccessibilityService {
 
     private final Map<Bitmap,List<Rect>> occlusions=Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<Bitmap,CardSnapshot> cardFrames=new WeakHashMap<>();
+    private final int[][] cardPixelCache=new int[4][];
+    private final int[] cardVisualCache=new int[4];
+    private final double[] cardPercentCache=new double[4];
+    private final double[] cardKgCache=new double[4];
+    private final String[] cardRawCache=new String[4];
+    private final boolean[] cardReadCache=new boolean[4];
+    private void clearCardCache(){Arrays.fill(cardPixelCache,null);Arrays.fill(cardReadCache,false);}
     private LiveLog liveLog;
     private HarvestPolicy harvestPolicy;
-    private SettingsStore settings;
+    private volatile SettingsStore settings;
     private OcrEngine ocr;
     private Bitmap marker;
     private WindowManager windows;
-    private LinearLayout toolbar;
+    private LinearLayout toolbar,calibrateMenu;
     private final OverlayWindow toolbarWindow=new OverlayWindow();
     private TextView stateText,calibrationHint;
     private WindowManager.LayoutParams toolbarPosition;
     private Map<String,Rect> regions;
     private Rules.Alerts alerts;
     private NodeTracker nodeTracker;
+    private FloatingCalibrator floatingCalibrator;
+    private CraftRunner craftRunner;
+    private volatile boolean craftRunning=false,screenOff=false;
+    private long craftRetryAfterElapsed=0;
+    private boolean screenReceiverRegistered=false;
+    private final BroadcastReceiver screenReceiver=new BroadcastReceiver(){
+        @Override public void onReceive(Context c,Intent intent){
+            if(intent==null||destroying)return;
+            String act=intent.getAction();
+            if(Intent.ACTION_SCREEN_OFF.equals(act)){
+                screenOff=true;
+                main.removeCallbacks(overlayWatchdog);
+            }else if(Intent.ACTION_SCREEN_ON.equals(act)||Intent.ACTION_USER_PRESENT.equals(act)){
+                screenOff=false;
+                if(connected&&!DeviceRole.viewer(MonitorService.this)){
+                    ensureOverlays();restoreOverlays();
+                    main.removeCallbacks(overlayWatchdog);main.postDelayed(overlayWatchdog,1200);
+                }
+            }
+        }
+    };
     private final Runnable tick=()->submitCycle(generation.get());
     private final Runnable overlayRefresh=this::restoreOverlays;
-    private final Runnable overlayWatchdog=new Runnable(){public void run(){if(!connected||destroying||DeviceRole.viewer(MonitorService.this))return;ensureOverlays();restoreOverlays();main.postDelayed(this,1200);}};
+    private final Runnable overlayWatchdog=new Runnable(){public void run(){if(!connected||destroying||screenOff||DeviceRole.viewer(MonitorService.this))return;ensureOverlays();restoreOverlays();main.postDelayed(this,1200);}};
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();settings=new SettingsStore(this);windows=(WindowManager)getSystemService(WINDOW_SERVICE);keyguard=getSystemService(KeyguardManager.class);
+        craftRunner=new CraftRunner(this);
+        floatingCalibrator=new FloatingCalibrator(this,windows,new FloatingCalibrator.Callbacks(){
+            @Override public String foregroundPackage(){return activePackage();}
+            @Override public void testStep(CraftStep step,Rect target,Runnable finished){dispatchCalibratorTest(step,target,finished);}
+            @Override public void onClosed(boolean changed){
+                if(changed)status("脚本悬浮标定已保存："+new CraftSettings(MonitorService.this).calibrationSummary());
+                restoreOverlays();
+                if(liveLog!=null)liveLog.refreshRows();
+            }
+            @Override public void onFeedback(String message){status(message);}
+        });
+        if(!screenReceiverRegistered){
+            IntentFilter filter=new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            registerReceiver(screenReceiver,filter);
+            screenReceiverRegistered=true;
+        }
         connected=true;destroying=false;settingsPage=MainActivity.foreground;instance=this;
         restoreManagementWatch();settings.p.edit().remove("management_wait_status").apply();
         settings.p.edit().putString("service_error","").putString("toolbar_error","").putString("log_error","").putString("service_state","connected").apply();
@@ -116,7 +164,7 @@ public final class MonitorService extends AccessibilityService {
         for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore stored=new SettingsStore(this,plant);if(stored.p.getBoolean("harvest_inflight",false))stored.p.edit().putBoolean("harvest_review",true).apply();}
         try{createChannels();}catch(RuntimeException e){diagnostic("service_error","通知初始化失败："+message(e));}
         if(DeviceRole.viewer(this)){deviceRoleChanged();return;}
-        ensureOverlays();status(settings.ready()?"服务已连接，检测未自动开始；回游戏点浮条“开始”":"待命：打开并展开当前植物，再点浮条标定");restoreOverlays();
+        ensureOverlays();status(settings.ready()||new CraftSettings(this).ready()?"服务已连接，检测未自动开始；回游戏点浮条“开始”":"待命：回游戏点浮条“标定”配置植株或自动脚本");restoreOverlays();
         CloudSync.connected(this);
         main.removeCallbacks(overlayWatchdog);main.postDelayed(overlayWatchdog,1200);
         if(PendingCalibration.exists(this))settings.p.edit().putString("calibration_hint","有未保存的标定截图；回首页点“继续标定”。这条提示不是退出原因。").apply();
@@ -138,6 +186,7 @@ public final class MonitorService extends AccessibilityService {
         if(!isConnected())return;
         main.removeCallbacks(overlayWatchdog);main.removeCallbacks(overlayRefresh);
         if(DeviceRole.viewer(this)){
+            if(floatingCalibrator!=null)floatingCalibrator.close();
             stopMonitor("已切换为远程查看端，本机监测已停止");
             removeToolbar();removeLog();
             if(!worker.isShutdown())worker.execute(()->{closeModels();if(marker!=null){marker.recycle();marker=null;}});
@@ -146,7 +195,7 @@ public final class MonitorService extends AccessibilityService {
     private void diagnostic(String key,String value){if(settings!=null)settings.p.edit().putString(key,value).apply();android.util.Log.w("StarflowerOverlay",value);}
     private boolean overlayNight;
     private boolean removeToolbar(){
-        try{toolbarWindow.remove(windows);toolbar=null;stateText=null;calibrationHint=null;return true;}
+        try{toolbarWindow.remove(windows);toolbar=null;calibrateMenu=null;stateText=null;calibrationHint=null;return true;}
         catch(RuntimeException e){diagnostic("toolbar_error","控制条移除待重试："+message(e));return false;}
     }
     private boolean removeLog(){
@@ -189,10 +238,12 @@ public final class MonitorService extends AccessibilityService {
     }
     private int dp(float value) {return Math.round(value*getResources().getDisplayMetrics().density);}
     private void status(String text) {
-        final String shown=running&&settings!=null&&!text.startsWith(settings.plant.name+" · ")?settings.plant.name+" · "+text:text;
-        if(settings!=null)settings.status(shown);
+        SettingsStore cur=settings;
+        boolean skipPrefix=text.startsWith("自动工具")||text.startsWith("自动脚本")||text.startsWith("大果监测")||text.startsWith("脚本悬浮")||plantRuns.isEmpty();
+        final String shown=running&&cur!=null&&!skipPrefix&&!text.startsWith(cur.plant.name+" · ")?cur.plant.name+" · "+text:text;
+        if(cur!=null)cur.status(shown);
         CloudSync.status(this,shown);
-        main.post(()->{try{if(stateText!=null){boolean capture=calibration.stage()==CalibrationFlow.Stage.CAPTURING,failed=calibration.stage()==CalibrationFlow.Stage.FAILED;stateText.setText(capture?"截图中":failed?"标定失败":running?"检测中":"已停止");stateText.setTextColor(failed?AppTheme.RED:capture?AppTheme.readingColor(0xff996316):running?AppTheme.readingColor(0xff1565c0):AppTheme.MUTED);stateText.setBackground(AppTheme.shape(this,AppTheme.night()?AppTheme.SOFT:failed?0xfffbeceb:capture?0xfffff3db:running?0xffe8f1fb:AppTheme.BG,0,10));}if(liveLog!=null)liveLog.status(shown);}catch(RuntimeException e){diagnostic("log_error","日志更新失败："+message(e));}});
+        main.post(()->{try{if(stateText!=null){boolean capture=calibration.stage()==CalibrationFlow.Stage.CAPTURING,failed=calibration.stage()==CalibrationFlow.Stage.FAILED;stateText.setText(capture?"截图中":failed?"标定失败":running?"运行中":"已停止");stateText.setTextColor(failed?AppTheme.RED:capture?AppTheme.readingColor(0xff996316):running?AppTheme.readingColor(0xff1565c0):AppTheme.MUTED);stateText.setBackground(AppTheme.shape(this,AppTheme.night()?AppTheme.SOFT:failed?0xfffbeceb:capture?0xfffff3db:running?0xffe8f1fb:AppTheme.BG,0,10));}if(liveLog!=null)liveLog.status(shown);}catch(RuntimeException e){diagnostic("log_error","日志更新失败："+message(e));}});
     }
     private void calibrationFeedback(String text) {
         status(text);new SettingsStore(this).p.edit().putString("calibration_hint",text).apply();
@@ -239,7 +290,8 @@ public final class MonitorService extends AccessibilityService {
     private void notifyStatus(boolean visible) {
         try {
             if(visible){
-                Notification notice=notification("农场植物正在本地检测","按已启用植物分别巡检 · 保持各自检测模式","status",true);
+                String desc=!plantRuns.isEmpty()&&craftRunning?"大果监测 + 自动工具制作并行协同中":craftRunning?"自动工具制作脚本运行中 · 按设定定时领取与续做":"按已启用植物分别巡检 · 保持各自检测模式";
+                Notification notice=notification("农场自动化正在运行",desc,"status",true);
                 if(Build.VERSION.SDK_INT>=34)startForeground(1,notice,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);else startForeground(1,notice);
                 foregroundRun=true;settings.p.edit().putString("foreground_state","运行保护已启用").apply();
             }else{if(foregroundRun)stopForeground(STOP_FOREGROUND_REMOVE);foregroundRun=false;getSystemService(NotificationManager.class).cancel(1);}
@@ -248,12 +300,29 @@ public final class MonitorService extends AccessibilityService {
     private Button button(String label,Runnable action) {
         Button b=AppTheme.button(this,label,false);b.setTextColor(AppTheme.INK);b.setTextSize(11);b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(dp(40));b.setMinimumHeight(dp(40));b.setPadding(dp(5),0,dp(5),0);b.setLayoutParams(new LinearLayout.LayoutParams(dp(38),dp(40)));b.setOnClickListener(v->action.run());return b;
     }
+    private void toggleCalibrateMenu(){
+        if(calibrateMenu==null){calibrate();return;}
+        boolean show=calibrateMenu.getVisibility()!=View.VISIBLE;
+        calibrateMenu.setVisibility(show?View.VISIBLE:View.GONE);
+        if(toolbar!=null)toolbar.post(this::clampToolbar);
+    }
     private void showToolbar() {
         toolbar=new LinearLayout(this);toolbar.setOrientation(LinearLayout.VERTICAL);toolbar.setPadding(dp(4),0,dp(4),0);toolbar.setBackground(AppTheme.shape(this,AppTheme.WHITE,AppTheme.LINE,14));
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);toolbar.addView(row,new LinearLayout.LayoutParams(-2,dp(40)));
-        stateText=new TextView(this);stateText.setText(running?"检测中":"已停止");stateText.setTextSize(11);stateText.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));stateText.setTextColor(AppTheme.MUTED);stateText.setGravity(Gravity.CENTER);stateText.setBackground(AppTheme.shape(this,AppTheme.BG,0,10));row.addView(stateText,new LinearLayout.LayoutParams(dp(44),dp(32)));
-        row.addView(button("开始",this::startMonitor));row.addView(button("停止",()->stopMonitor("已停止")));row.addView(button("标定",this::calibrate));
+        stateText=new TextView(this);stateText.setText(running?"运行中":"已停止");stateText.setTextSize(11);stateText.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));stateText.setTextColor(AppTheme.MUTED);stateText.setGravity(Gravity.CENTER);stateText.setBackground(AppTheme.shape(this,AppTheme.BG,0,10));row.addView(stateText,new LinearLayout.LayoutParams(dp(44),dp(32)));
+        row.addView(button("开始",this::startMonitor));row.addView(button("停止",()->stopMonitor("已停止")));row.addView(button("标定",this::toggleCalibrateMenu));
         row.addView(button("设置",()->{try{startActivity(new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}catch(RuntimeException e){calibrationFeedback("请从手机桌面打开星球花观察器："+message(e));}}));
+        calibrateMenu=new LinearLayout(this);calibrateMenu.setGravity(Gravity.CENTER_VERTICAL);calibrateMenu.setPadding(dp(2),dp(2),dp(2),dp(4));calibrateMenu.setVisibility(View.GONE);
+        Button fruitCal=AppTheme.button(this,"植株截图标定",false);fruitCal.setTextSize(11);fruitCal.setMinHeight(dp(32));fruitCal.setMinimumHeight(dp(32));fruitCal.setPadding(dp(8),0,dp(8),0);
+        fruitCal.setOnClickListener(v->{calibrateMenu.setVisibility(View.GONE);calibrate();});
+        Button craftCal=AppTheme.button(this,"脚本标定",true);craftCal.setTextSize(11);craftCal.setMinHeight(dp(32));craftCal.setMinimumHeight(dp(32));craftCal.setPadding(dp(8),0,dp(8),0);
+        craftCal.setOnClickListener(v->{calibrateMenu.setVisibility(View.GONE);openFloatingCalibrator(null);});
+        Button openWorkshop=AppTheme.button(this,"加工工坊",false);openWorkshop.setTextSize(11);openWorkshop.setMinHeight(dp(32));openWorkshop.setMinimumHeight(dp(32));openWorkshop.setPadding(dp(8),0,dp(8),0);
+        openWorkshop.setOnClickListener(v->{calibrateMenu.setVisibility(View.GONE);try{startActivity(new Intent(this,CraftActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}catch(RuntimeException ignored){}});
+        LinearLayout.LayoutParams calLp=new LinearLayout.LayoutParams(-2,dp(32));calLp.rightMargin=dp(4);
+        LinearLayout.LayoutParams calLp2=new LinearLayout.LayoutParams(-2,dp(32));calLp2.rightMargin=dp(4);
+        calibrateMenu.addView(fruitCal,calLp);calibrateMenu.addView(craftCal,calLp2);calibrateMenu.addView(openWorkshop,new LinearLayout.LayoutParams(-2,dp(32)));
+        toolbar.addView(calibrateMenu,new LinearLayout.LayoutParams(-2,-2));
         calibrationHint=new TextView(this);calibrationHint.setTextSize(12);calibrationHint.setTextColor(AppTheme.readingColor(0xff20336b));calibrationHint.setPadding(dp(8),0,dp(8),dp(6));String hint=settings.p.getString("calibration_hint","");calibrationHint.setText(UiLog.state(hint));calibrationHint.setVisibility(hint.isEmpty()?View.GONE:View.VISIBLE);
         toolbar.addView(calibrationHint,new LinearLayout.LayoutParams(Math.min(dp(420),getResources().getDisplayMetrics().widthPixels-dp(24)),-2));
         toolbarPosition=new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT);
@@ -281,19 +350,30 @@ public final class MonitorService extends AccessibilityService {
         }catch(RuntimeException e){return "";}
     }
     private void checkGame() {
+        checkGamePackage(settings.game());
+    }
+    private void checkGamePackage(String expectedPackage) {
         if(getSystemService(KeyguardManager.class).isKeyguardLocked())throw new ManagementWatch.Unavailable("手机已锁屏，等待回到游戏");
-        if(!settings.game().equals(activePackage()))throw new ManagementWatch.Unavailable("等待你回到已标定的游戏界面");
+        if(expectedPackage==null||expectedPackage.isEmpty()||!expectedPackage.equals(activePackage()))throw new ManagementWatch.Unavailable("等待你回到已标定的游戏界面");
     }
     private void check(long token) {
         if(!running||generation.get()!=token||Thread.currentThread().isInterrupted())throw new CancellationException();checkGame();
     }
+    private void checkTokenAndGame(long token,String expectedPackage) {
+        if(generation.get()!=token||Thread.currentThread().isInterrupted())throw new CancellationException();
+        checkGamePackage(expectedPackage);
+    }
     private Bitmap capture() throws Exception {
+        // Android 11+ AccessibilityService.takeScreenshot enforces ~1s minimum interval; pace calls cleanly.
+        long waitMs=1050L-(SystemClock.elapsedRealtime()-lastCaptureElapsed);
+        if(waitMs>0)Thread.sleep(waitMs);
         long captureId=captureSequence.incrementAndGet();
         CompletableFuture<Bitmap> future=new CompletableFuture<>();
         main.post(()->{
             capturing=true;
             main.postDelayed(()->{
                 if(future.isDone())return;
+                lastCaptureElapsed=SystemClock.elapsedRealtime();
                 try{final List<Rect> covered=overlayBounds();takeScreenshot(Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback(){
                 public void onSuccess(ScreenshotResult result){
                     Bitmap hardware=null,bitmap=null;
@@ -326,9 +406,71 @@ public final class MonitorService extends AccessibilityService {
     private void restoreOverlays() {
         if(settings==null||destroying)return;
         boolean locked=keyguard!=null&&keyguard.isKeyguardLocked();
-        boolean visible=!DeviceRole.viewer(this)&&OverlayPolicy.visible(connected,locked,capturing,interacting,calibration.stage()==CalibrationFlow.Stage.OPEN,settingsPage,previewControls);
+        boolean floatCalOpen=floatingCalibrator!=null&&floatingCalibrator.isOpen();
+        boolean visible=!DeviceRole.viewer(this)&&!floatCalOpen&&OverlayPolicy.visible(connected,locked,capturing,interacting,calibration.stage()==CalibrationFlow.Stage.OPEN,settingsPage,previewControls);
         if(toolbar!=null)toolbar.setVisibility(visible?View.VISIBLE:View.INVISIBLE);
         if(liveLog!=null)liveLog.visible(visible);
+    }
+    public void openFloatingCalibrator(String initialStepKey) {
+        if(DeviceRole.viewer(this)||!isConnected()||floatingCalibrator==null)return;
+        stopMonitor("进入游戏内悬浮标定，监测已暂停");
+        main.post(()->{
+            if(destroying||!connected)return;
+            floatingCalibrator.show(initialStepKey);
+            restoreOverlays();
+        });
+    }
+    public void requestCraftCalibration(long delayMs,String initialStepKey) {
+        if(DeviceRole.viewer(this)||!isConnected())return;
+        stopMonitor("准备脚本悬浮标定，请切回游戏");
+        long token=generation.get();
+        main.postDelayed(()->{
+            if(connected&&!destroying&&generation.get()==token)openFloatingCalibrator(initialStepKey);
+        },Math.max(0,delayMs));
+    }
+    public void runCraftTest(boolean collectOnly,long delayMs) {
+        if(DeviceRole.viewer(this)||!isConnected())return;
+        CraftSettings craft=new CraftSettings(this);
+        if(!craft.ready()){status("自动工具尚未标定完成："+craft.calibrationSummary());return;}
+        stopMonitor("请切回游戏，稍后开始单次脚本测试");
+        long token=generation.incrementAndGet();
+        main.postDelayed(()->{
+            if(!connected||destroying||generation.get()!=token)return;
+            worker.execute(()->{
+                try{
+                    if(generation.get()!=token)return;
+                    if(CraftPreset.MODE_OCR.equals(new CraftSettings(this).activePreset().locateMode))ensureOcr();
+                    craftRunner.runTest(craftHost,token,collectOnly);
+                }catch(CancellationException ignored){}
+                catch(Exception e){
+                    new CraftSettings(this).setStatus("测试未完成："+message(e));
+                    status("自动工具测试未完成："+message(e));
+                }
+            });
+        },Math.max(0,delayMs));
+    }
+    private void dispatchCalibratorTest(CraftStep step,Rect target,Runnable finished) {
+        main.postDelayed(()->{
+            if(destroying||!connected){finished.run();return;}
+            Path path=new Path();
+            long duration;
+            if(step.kind==CraftStep.Kind.BOX){
+                float cx=target.exactCenterX();
+                path.moveTo(cx,target.top+target.height()*0.76f);
+                path.lineTo(cx,target.top+target.height()*0.26f);
+                duration=420;
+            }else{
+                path.moveTo(target.exactCenterX(),target.exactCenterY());
+                duration=70;
+            }
+            try{
+                boolean ok=dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,duration)).build(),new GestureResultCallback(){
+                    @Override public void onCompleted(GestureDescription d){main.postDelayed(finished,450);}
+                    @Override public void onCancelled(GestureDescription d){main.post(finished);}
+                },main);
+                if(!ok)main.post(finished);
+            }catch(RuntimeException e){main.post(finished);}
+        },140);
     }
     public void calibrate() {
         requestCalibration(0);
@@ -383,39 +525,130 @@ public final class MonitorService extends AccessibilityService {
         if(DeviceRole.viewer(this))return;
         if(running)return;
         if(editingPlants){status("正在更新植株设置，请稍候");return;}
-        if(calibration.busy()){status("请先完成或关闭标定页");return;}
+        if(calibration.busy()||(floatingCalibrator!=null&&floatingCalibrator.isOpen())){status("请先完成或关闭标定");return;}
         final List<PlantRun> planned=new ArrayList<>();
         for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(!s.enabled())continue;
             if(s.selected().isEmpty())continue;
             if(!s.ready()){status(plant.name+(s.nodes()&&!s.regions().containsKey("weight_values")?"节点追踪需补标属性重量数字区域，原有标定保留":"尚未完成标定，请补齐或取消启用该植物"));return;}
             planned.add(new PlantRun(s));
         }
-        if(planned.isEmpty()){status("请至少启用一种植物并勾选一个果位");return;}
-        calibration.closed(PendingCalibration.exists(this));calibrationFeedback("");running=true;panelWaiting("");long token=generation.incrementAndGet();
-        status("正在加载本地识别模型，按各植物间隔轮流巡检…");notifyStatus(true);
+        CraftSettings craft=new CraftSettings(this);
+        final boolean craftOn=craft.enabled();
+        if(craftOn&&!craft.ready()){status("自动工具制作尚未标定完整："+craft.calibrationSummary());return;}
+        if(planned.isEmpty()&&!craftOn){status("请至少启用一种植物（并勾选果位）或启用自动工具制作模块");return;}
+        if(!planned.isEmpty()&&craftOn&&!craft.coexistWithFruit()){status("当前关闭了双模块并行协同；请只启用「大果监测」或「自动工具制作」之一，或开启并行协同");return;}
+        if(craftOn&&craft.nextDueAt()==0){
+            craft.saveRuntimeState(craft.startWithCollect()?CraftSettings.PHASE_COLLECT:CraftSettings.PHASE_CRAFT,0,craft.completedRounds());
+        }
+        calibration.closed(PendingCalibration.exists(this));calibrationFeedback("");
+        running=true;craftRunning=craftOn;craftRetryAfterElapsed=0;panelWaiting("");
+        long token=generation.incrementAndGet();
+        plantRuns.clear();plantRuns.addAll(planned);
+        String startMsg=!planned.isEmpty()&&craftOn?"大果监测与自动工具制作并行启动中…":craftOn?"自动工具制作模块已启动…":"正在加载本地识别模型，按各植物间隔轮流巡检…";
+        status(startMsg);notifyStatus(true);
         worker.execute(()->{
             if(!running||generation.get()!=token)return;
-            plantRuns.clear();plantRuns.addAll(planned);outsideManagement=false;
-            managementWatch.checkNow(SystemClock.elapsedRealtime());settings.p.edit().remove("management_wait_status").apply();
+            outsideManagement=false;
+            managementWatch.checkNow(SystemClock.elapsedRealtime());
+            if(settings!=null)settings.p.edit().remove("management_wait_status").apply();
             main.post(()->submitCycle(token));
         });
     }
-    public void stopMonitor(String reason) {running=false;panelWaiting("");generation.incrementAndGet();for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(s.p.getBoolean("harvest_inflight",false))s.p.edit().putBoolean("harvest_review",true).apply();}calibration.cancelCapture();main.removeCallbacks(tick);if(settings!=null)settings.p.edit().remove("management_wait_status").apply();status(reason);notifyStatus(false);}
+    public void stopMonitor(String reason) {running=false;craftRunning=false;panelWaiting("");generation.incrementAndGet();for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(s.p.getBoolean("harvest_inflight",false))s.p.edit().putBoolean("harvest_review",true).apply();}calibration.cancelCapture();main.removeCallbacks(tick);if(settings!=null)settings.p.edit().remove("management_wait_status").apply();status(reason);notifyStatus(false);}
     public void requestDelayedStart(long delay) {
         if(DeviceRole.viewer(this))return;
-        stopMonitor("请切回游戏，稍后开始检测");notifyStatus(true);long token=generation.get();
+        stopMonitor("请切回游戏，稍后开始运行");notifyStatus(true);long token=generation.get();
         main.postDelayed(()->{if(generation.get()==token&&!running)startMonitor();},delay);
     }
+    private final AutomationHost craftHost=new AutomationHost(){
+        @Override public void checkActive(long token,String expectedPackage){checkTokenAndGame(token,expectedPackage);}
+        @Override public Bitmap capture(long token) throws Exception {if(generation.get()!=token||Thread.currentThread().isInterrupted())throw new CancellationException();return MonitorService.this.capture();}
+        @Override public void tap(Rect target,long token,String expectedPackage) throws Exception {MonitorService.this.tapForPackage(target,token,expectedPackage);}
+        @Override public void swipe(float x1,float y1,float x2,float y2,long durationMs,long token,String expectedPackage) throws Exception {MonitorService.this.swipeForPackage(x1,y1,x2,y2,durationMs,token,expectedPackage);}
+        @Override public OcrEngine ocr() throws Exception {ensureOcr();return ocr;}
+        @Override public void status(String message){MonitorService.this.status(message);}
+        @Override public void notifyUser(String title,String body){main.post(()->showAlert(title,body,false));}
+        @Override public void sleep(long millis,long token,String expectedPackage) throws Exception {
+            long end=SystemClock.elapsedRealtime()+millis;
+            while(true){
+                checkTokenAndGame(token,expectedPackage);
+                long remain=end-SystemClock.elapsedRealtime();
+                if(remain<=0)break;
+                Thread.sleep(Math.min(250,remain));
+            }
+        }
+        @Override public void pressBack(){main.post(()->performGlobalAction(GLOBAL_ACTION_BACK));}
+    };
     private void submitCycle(long token) {
         if(!running||generation.get()!=token)return;
         worker.execute(()->{
             if(!running||generation.get()!=token)return;
-            long now=SystemClock.elapsedRealtime();
-            if(!managementWatch.due(now)){scheduleNext(token,now+managementWatch.remaining(now),"管理界面检查");return;}
-            long[] due=new long[plantRuns.size()];for(int i=0;i<due.length;i++)due[i]=plantRuns.get(i).next;
-            int index=PlantSchedule.next(due);if(index<0)return;PlantRun chosen=plantRuns.get(index);
-            if(chosen.next>now){scheduleNext(token,chosen.next,chosen.store.plant.name);return;}
-            panelWaiting("");activate(chosen);long started=now;boolean success=false;Exception failure=null;
+            long nowElapsed=SystemClock.elapsedRealtime(),nowWall=System.currentTimeMillis();
+            boolean fruitActive=!plantRuns.isEmpty();
+            CraftSettings craftCfg=new CraftSettings(this);
+            boolean craftActive=craftRunning&&craftCfg.enabled();
+            if(!fruitActive&&!craftActive){stopMonitor("所有模块均已结束");return;}
+
+            int plantIndex=-1;
+            long fruitDue=Long.MAX_VALUE;
+            String fruitSubject="植物巡检";
+            if(fruitActive){
+                long[] due=new long[plantRuns.size()];for(int i=0;i<due.length;i++)due[i]=plantRuns.get(i).next;
+                plantIndex=PlantSchedule.next(due);
+                if(plantIndex>=0){fruitDue=plantRuns.get(plantIndex).next;fruitSubject=plantRuns.get(plantIndex).store.plant.name;}
+            }
+            long craftDueWall=craftActive?Math.max(craftCfg.nextDueAt(),craftRetryAfterElapsed>nowElapsed?(nowWall+(craftRetryAfterElapsed-nowElapsed)):0):Long.MAX_VALUE;
+            String craftSubject=craftActive?("工具："+craftCfg.activePreset().name):"自动工具";
+
+            ModuleSchedule.Decision decision=ModuleSchedule.decide(
+                fruitActive,fruitDue,fruitSubject,
+                fruitActive&&managementWatch.active(),fruitActive?managementWatch.remaining(nowElapsed):0,
+                craftActive,craftDueWall,craftSubject,
+                nowElapsed,nowWall
+            );
+
+            if(decision.action==ModuleSchedule.Action.NONE){stopMonitor("所有模块均已停止");return;}
+            if(decision.action==ModuleSchedule.Action.WAIT){
+                if(!fruitActive&&craftActive&&craftDueWall-nowWall>120_000L)closeModels();
+                scheduleNext(token,decision.waitUntilElapsed,decision.subject);
+                return;
+            }
+
+            if(decision.action==ModuleSchedule.Action.RUN_CRAFT){
+                panelWaiting("");
+                try{
+                    if(CraftPreset.MODE_OCR.equals(craftCfg.activePreset().locateMode))ensureOcr();
+                    CraftRunner.Outcome outcome=craftRunner.runScheduled(craftHost,token,fruitActive);
+                    craftRetryAfterElapsed=0;
+                    if(outcome.finishedAll)craftRunning=false;
+                    if(outcome.shouldReenterManagement&&fruitActive){
+                        outsideManagement=true;
+                        managementWatch.seen();
+                        for(PlantRun r:plantRuns)r.next=0;
+                    }
+                }catch(CancellationException ignored){return;}
+                catch(ScriptEngine.TargetNotFoundException|ScriptEngine.InsufficientMaterialException|ScriptEngine.SafetyAbortException stopCraft){
+                    craftRunning=false;
+                    craftCfg.setStatus("已安全暂停："+message(stopCraft));
+                    status("自动工具已安全暂停："+message(stopCraft));
+                    main.post(()->showAlert("自动加工已安全暂停",message(stopCraft),false));
+                }catch(OutOfMemoryError oom){
+                    closeModels();
+                    craftRetryAfterElapsed=SystemClock.elapsedRealtime()+15_000L;
+                    status("自动工具内存不足，15秒后重试");
+                }catch(Exception e){
+                    craftCfg.setStatus("等待重试："+message(e));
+                    status("自动工具："+message(e));
+                    craftRetryAfterElapsed=SystemClock.elapsedRealtime()+(ManagementWatch.unavailable(e)?5_000L:30_000L);
+                }
+                if(running&&generation.get()==token)scheduleNext(token,SystemClock.elapsedRealtime()+500,fruitActive?"恢复大果监测":craftSubject);
+                return;
+            }
+
+            // RUN_FRUIT
+            if(plantIndex<0)return;
+            PlantRun chosen=plantRuns.get(plantIndex);
+            panelWaiting("");activate(chosen);long started=nowElapsed;boolean success=false;Exception failure=null;
             try{check(token);ensureResources();cycle(token);success=true;}
             catch(CancellationException ignored){}
             catch(ReadRetry.Exhausted e){success=true;failure=e;status(message(e));}
@@ -430,18 +663,27 @@ public final class MonitorService extends AccessibilityService {
                     long next=Long.MAX_VALUE;String subject="植物巡检";
                     for(PlantRun r:plantRuns)if(r.next<next){next=r.next;subject=r.store.plant.name;}
                     if(managementWatch.active()){next=end+managementWatch.remaining(end);subject="管理界面检查";}
+                    CraftSettings latestCraft=new CraftSettings(this);
+                    if(craftRunning&&latestCraft.enabled()){
+                        long craftRemain=Math.max(0,latestCraft.nextDueAt()-System.currentTimeMillis());
+                        long craftWake=Math.max(end+craftRemain,craftRetryAfterElapsed);
+                        if(craftWake<next){next=craftWake;subject="工具："+latestCraft.activePreset().name;}
+                    }
                     scheduleNext(token,next,subject);
                 }
             }
         });
     }
     private void tap(Rect r,long token) throws Exception {
-        check(token);CompletableFuture<Boolean> future=new CompletableFuture<>();
+        tapForPackage(r,token,settings.game());
+    }
+    private void tapForPackage(Rect r,long token,String expectedPackage) throws Exception {
+        checkTokenAndGame(token,expectedPackage);CompletableFuture<Boolean> future=new CompletableFuture<>();
         main.post(()->{
-            if(future.isDone()||!running||generation.get()!=token){future.complete(false);return;}
+            if(future.isDone()||generation.get()!=token){future.complete(false);return;}
             interacting=true;
             main.postDelayed(()->{
-            if(future.isDone()||!running||generation.get()!=token){future.complete(false);return;}
+            if(future.isDone()||generation.get()!=token){future.complete(false);return;}
             if(!OverlayPolicy.clear(r,overlayBounds().toArray(new Rect[0]))){future.completeExceptionally(new IOException("点击位置被日志或浮条挡住，请拖动或收成小按钮"));return;}
             Path path=new Path();path.moveTo(r.exactCenterX(),r.exactCenterY());
             try{boolean accepted=dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,70)).build(),new GestureResultCallback(){
@@ -449,7 +691,39 @@ public final class MonitorService extends AccessibilityService {
             },main);if(!accepted)future.complete(false);}catch(RuntimeException e){future.completeExceptionally(e);}
             },80);
         });
-        try{if(!future.get(5,TimeUnit.SECONDS))throw new IOException("点击未完成，稍后重试");Thread.sleep(450);check(token);}
+        try{if(!future.get(5,TimeUnit.SECONDS))throw new IOException("点击未完成，稍后重试");Thread.sleep(450);checkTokenAndGame(token,expectedPackage);}
+        finally{future.cancel(false);main.post(()->{interacting=false;restoreOverlays();});}
+    }
+    private void swipeForPackage(float x1,float y1,float x2,float y2,long durationMs,long token,String expectedPackage) throws Exception {
+        checkTokenAndGame(token,expectedPackage);CompletableFuture<Boolean> future=new CompletableFuture<>();
+        Rect sweepStart=new Rect(Math.round(x1)-4,Math.round(y1)-4,Math.round(x1)+4,Math.round(y1)+4);
+        main.post(()->{
+            if(future.isDone()||generation.get()!=token){future.complete(false);return;}
+            interacting=true;
+            main.postDelayed(()->{
+            if(future.isDone()||generation.get()!=token){future.complete(false);return;}
+            if(!OverlayPolicy.clear(sweepStart,overlayBounds().toArray(new Rect[0]))){future.completeExceptionally(new IOException("滑动起点被日志或浮条挡住，请拖动或收成小按钮"));return;}
+            Path path=new Path();path.moveTo(x1,y1);path.lineTo(x2,y2);
+            // Two-phase stroke with stationary hold at endpoint eliminates UE4/Unity ScrollView fling overshoot.
+            GestureDescription.StrokeDescription drag=new GestureDescription.StrokeDescription(path,0,Math.max(300,durationMs),true);
+            Path holdPath=new Path();holdPath.moveTo(x2,y2);
+            GestureDescription.StrokeDescription hold=drag.continueStroke(holdPath,0,140,false);
+            try{
+                boolean accepted=dispatchGesture(new GestureDescription.Builder().addStroke(drag).build(),new GestureResultCallback(){
+                    public void onCompleted(GestureDescription d){
+                        boolean holdOk=dispatchGesture(new GestureDescription.Builder().addStroke(hold).build(),new GestureResultCallback(){
+                            public void onCompleted(GestureDescription d2){future.complete(true);}
+                            public void onCancelled(GestureDescription d2){future.complete(false);}
+                        },main);
+                        if(!holdOk)future.complete(false);
+                    }
+                    public void onCancelled(GestureDescription d){future.complete(false);}
+                },main);
+                if(!accepted)future.complete(false);
+            }catch(RuntimeException e){future.completeExceptionally(e);}
+            },80);
+        });
+        try{if(!future.get(6,TimeUnit.SECONDS))throw new IOException("滑动未完成，稍后重试");Thread.sleep(250);checkTokenAndGame(token,expectedPackage);}
         finally{future.cancel(false);main.post(()->{interacting=false;restoreOverlays();});}
     }
     private static Rect bounds(View view){
@@ -585,8 +859,22 @@ public final class MonitorService extends AccessibilityService {
             String obstruction=null;if(read)try{readable(frame,fruitRect(i));}catch(IllegalArgumentException blocked){obstruction=blocked.getMessage();}
             Bitmap card=FrameOps.crop(frame,fruitRect(i));
             try{
+                int[] curPixels=obstruction==null?FrameOps.pixels(card):null;
+                if(curPixels!=null&&read&&cardReadCache[i]&&cardPixelCache[i]!=null&&FrameOps.meanAbsDiff(cardPixelCache[i],curPixels)<1.2){
+                    int visual=cardVisualCache[i];result.presence[i]=visual;
+                    if(visual==FruitPresence.EMPTY){empty=true;continue;}
+                    if(empty){
+                        if(result.presence[i]==FruitPresence.PRESENT)throw new IllegalArgumentException("果实位置出现空隙，请刷新管理页面");
+                        continue;
+                    }
+                    result.cards.add(new HarvestPolicy.Card(cardPercentCache[i],cardKgCache[i]));result.raw.add(cardRawCache[i]);
+                    continue;
+                }
                 int visual=obstruction==null?FrameOps.presence(card,marker):FruitPresence.OBSCURED;result.presence[i]=visual;
-                if(visual==FruitPresence.EMPTY){empty=true;continue;}
+                if(visual==FruitPresence.EMPTY){
+                    cardPixelCache[i]=curPixels;cardVisualCache[i]=visual;cardReadCache[i]=read;
+                    empty=true;continue;
+                }
                 double percent=Double.NaN,kg=Double.NaN;String raw="未勾选，已跳过";
                 if(obstruction!=null)raw=obstruction;
                 else if(read)try{
@@ -596,6 +884,10 @@ public final class MonitorService extends AccessibilityService {
                     if(percent==100)try{kg=Rules.weight(text.text);}catch(IllegalArgumentException ignored){}
                     result.presence[i]=FruitPresence.resolve(visual,true);
                 }catch(IllegalArgumentException unread){raw=unread.getMessage();}
+                if(curPixels!=null&&read&&Double.isFinite(percent)){
+                    cardPixelCache[i]=curPixels;cardVisualCache[i]=result.presence[i];
+                    cardPercentCache[i]=percent;cardKgCache[i]=kg;cardRawCache[i]=raw;cardReadCache[i]=true;
+                }else{cardPixelCache[i]=null;cardReadCache[i]=false;}
                 if(empty){
                     if(result.presence[i]==FruitPresence.PRESENT)throw new IllegalArgumentException("果实位置出现空隙，请刷新管理页面");
                     continue;
@@ -633,8 +925,8 @@ public final class MonitorService extends AccessibilityService {
         main.post(()->{if(liveLog!=null)liveLog.refreshRows();});
     }
     private void cycle(long token) throws Exception {
-        check(token);final boolean useFresh=freshAfterHarvest;freshAfterHarvest=false;
-        try{ReadRetry.run(attempt->{check(token);readCycle(token,useFresh,attempt==ReadRetry.MAX_ATTEMPTS);return null;},
+        check(token);clearCardCache();final boolean useFresh=freshAfterHarvest;freshAfterHarvest=false;
+        try{ReadRetry.run(attempt->{check(token);clearCardCache();readCycle(token,useFresh,attempt==ReadRetry.MAX_ATTEMPTS);return null;},
             (attempt,failure)->status("读取未确认（"+attempt+"/3）："+message(failure)+"；重新截图读取（第"+(attempt+1)+"/3次）"));}
         catch(Exception failed){if(settings.nodes()&&nodeTracker!=null)nodeTracker.reset();throw failed;}
     }
@@ -649,8 +941,6 @@ public final class MonitorService extends AccessibilityService {
         if(alert){
             if(nodes)CloudSync.maturityNode(this,settings.plant,slot,kg,percent,eq,observedAt);else CloudSync.largeFruit(this,settings.plant,slot,kg,percent,eq,settings.threshold());
             String title=settings.plant.name+" · "+(nodes?"果实"+slot+"达到"+(int)percent+"%":"果实"+slot+"估重超过"+settings.threshold()+"kg");
-            Bitmap evidence=FrameOps.crop(frame,fruitRect(index));
-            try(FileOutputStream out=new FileOutputStream(new File(getFilesDir(),"latest-alert.png"))){evidence.compress(Bitmap.CompressFormat.PNG,100,out);}finally{evidence.recycle();}
             main.post(()->{if(running&&generation.get()==token)showAlert(title,summary+" · "+clock,false);});
         }
     }
@@ -750,6 +1040,7 @@ public final class MonitorService extends AccessibilityService {
         HarvestPolicy permission=harvestPolicy;Rules.Alerts eventAlerts=alerts;String slot=HarvestPolicy.slot(index);
         try{
             if(!settings.harvestEnabled()||!settings.selected().contains(slot)||!permission.allowed(index))return false;
+            clearCardCache();
             status("刷新并确认成熟果实"+slot);verify(before,token);
             Bitmap owned=before;before=null;before=selectFruit(owned,index,token,true);
             CardSnapshot baseline=cards(before);
@@ -761,6 +1052,7 @@ public final class MonitorService extends AccessibilityService {
             if(!settings.p.edit().putBoolean("harvest_inflight",true).commit())throw new IOException("采摘凭据保存失败，下轮自动重读");
             historyReceipt=HistoryDb.get(this).before(this,settings.plant,index,current);
             sent=true;status("采摘成熟果实"+slot);tap(basket,token);
+            clearCardCache();
             Thread.sleep(350);check(token);after=capture();verify(after,token);CardSnapshot result=cards(after);
             if(HarvestPolicy.confirmedRemoval(baseline.cards,result.cards,index)){
                 historyHandled=true;harvestHistory(historyReceipt,"confirmed",index,baseline.cards.size());
@@ -808,7 +1100,10 @@ public final class MonitorService extends AccessibilityService {
     }
     private static String message(Throwable e) {while((e instanceof ExecutionException||e instanceof CompletionException)&&e.getCause()!=null)e=e.getCause();return e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
     @Override public void onDestroy() {
-        destroying=true;connected=false;main.removeCallbacks(overlayWatchdog);main.removeCallbacks(overlayRefresh);stopMonitor("服务已关闭");if(instance==this)instance=null;
+        destroying=true;connected=false;main.removeCallbacks(overlayWatchdog);main.removeCallbacks(overlayRefresh);
+        if(screenReceiverRegistered){try{unregisterReceiver(screenReceiver);}catch(RuntimeException ignored){}screenReceiverRegistered=false;}
+        if(floatingCalibrator!=null)floatingCalibrator.close();
+        stopMonitor("服务已关闭");if(instance==this)instance=null;
         if(settings!=null)settings.p.edit().putString("service_state","disconnected").apply();
         removeToolbar();removeLog();
         RuntimeDiagnostics.record(this,"服务结束","onDestroy；无障碍连接已关闭");

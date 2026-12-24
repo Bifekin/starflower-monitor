@@ -57,6 +57,7 @@ final class HistoryDb extends SQLiteOpenHelper {
     private boolean has(SQLiteDatabase d,String s,String id,String kind){try(Cursor c=d.rawQuery("SELECT 1 FROM queue WHERE scope=? AND id=? AND kind=?",new String[]{s,id,kind})){return c.moveToFirst();}}
     synchronized int pending(String s,boolean conflicts){try(Cursor c=getReadableDatabase().rawQuery("SELECT COUNT(*) FROM queue WHERE scope=?"+(conflicts?" AND conflict=1":""),new String[]{s})){c.moveToFirst();return c.getInt(0);}}
     synchronized boolean busy(String s,String id){SQLiteDatabase d=getReadableDatabase();return has(d,s,id,"capture")||has(d,s,id,"mutation");}
+    synchronized Set<String> busyIds(String s){Set<String> out=new HashSet<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT DISTINCT id FROM queue WHERE scope=? AND kind IN ('capture','mutation')",new String[]{s})){while(c.moveToNext())out.add(c.getString(0));}return out;}
     synchronized void ackCapture(String s,JSONObject ack)throws Exception{
         SQLiteDatabase d=getWritableDatabase();JSONObject r=HistoryProtocol.record(ack.getJSONObject("record"));String id=r.getString("recordId");d.beginTransaction();try{d.delete("queue","scope=? AND id=? AND kind='capture' AND version<=?",new String[]{s,id,""+ack.getLong("ackVersion")});if(!has(d,s,id,"capture")&&!has(d,s,id,"mutation"))put(d,s,r);d.setTransactionSuccessful();}finally{d.endTransaction();}
     }

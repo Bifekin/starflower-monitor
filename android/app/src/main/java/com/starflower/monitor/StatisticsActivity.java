@@ -85,7 +85,8 @@ public final class StatisticsActivity extends ThemeActivity {
         int[] widths={108,92,164,104,220,116,48,52,108,282,282,220};String[] headings={"植株","重量(kg)","采摘前时间","采摘结果","备注","来源设备","果位","尝试","同步状态","果实编号（主键）","设备编号","植株编号"};
         LinearLayout head=row(data);head.setBackgroundColor(AppTheme.SOFT);for(int i=0;i<headings.length;i++)cell(head,headings[i],widths[i],true,AppTheme.GREEN);line(data);
         LinearLayout opHead=row(operations);opHead.setBackgroundColor(AppTheme.SOFT);cell(opHead,"操作",104,true,AppTheme.GREEN);line(operations);
-        int index=0;for(JSONObject r:records){boolean busy=db.busy(scope,r.getString("recordId"));int background=(index++%2==0)?AppTheme.WHITE:AppTheme.BG;
+        Set<String> busyIds=db.busyIds(scope);
+        int index=0;for(JSONObject r:records){boolean busy=busyIds.contains(r.getString("recordId"));int background=(index++%2==0)?AppTheme.WHITE:AppTheme.BG;
             LinearLayout values=row(data);values.setBackgroundColor(background);String[] fields={r.getString("plantName"),kg(r.getDouble("weight")),date(r.getLong("recordedAt")),HistoryProtocol.label(r.getString("outcome")),r.optString("note",""),("tablet".equals(r.getString("source"))?r.getString("deviceName"):"手工记录"),r.getString("slot"),""+r.getLong("attempts"),busy?"待同步/待处理":"已同步服务器",r.getString("recordId"),r.getString("deviceId"),r.getString("plantId")};
             for(int i=0;i<fields.length;i++)cell(values,fields[i],widths[i],false,i==1?AppTheme.GREEN:i==8&&busy?AppTheme.RED:AppTheme.INK);line(data);
             LinearLayout buttons=row(operations);buttons.setBackgroundColor(background);buttons.setMinimumHeight(dp(40));smallAction(buttons,"修改",()->edit(r));smallAction(buttons,"删除",()->remove(r));line(operations);

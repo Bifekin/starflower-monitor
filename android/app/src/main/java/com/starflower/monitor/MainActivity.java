@@ -28,8 +28,8 @@ public final class MainActivity extends ThemeActivity {
     private List<PlantProfile> profiles=Collections.emptyList();
     private EditText threshold,weightSeconds,nodeSeconds;
     private Spinner mode,plants,displayPlants;
-    private Switch autoHarvest,plantEnabled;
-    private TextView status,summary,permissions,calibrationStatus,overlayStatus,diagnostics,mailStatus,cloudStatus,records,recordHeading,plantSummary,feedback;
+    private Switch autoHarvest,plantEnabled,overviewCraftToggle;
+    private TextView status,summary,permissions,calibrationStatus,overlayStatus,diagnostics,mailStatus,cloudStatus,records,recordHeading,plantSummary,feedback,overviewCraftInfo;
     private Button continueCalibration;
     private AlertDialog roleDialog,guideDialog,appearanceDialog;
     private LinearLayout plantHost,weightFields,nodeFields,weightInterval,root;
@@ -56,7 +56,7 @@ public final class MainActivity extends ThemeActivity {
         root.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets safe=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());root.setPadding(dp(16)+safe.left,safe.top,dp(16)+safe.right,safe.bottom);return insets;});
         LinearLayout header=row(root);header.setPadding(dp(4),dp(14),dp(4),dp(12));
         TextView mark=AppTheme.text(this,"✦",27,AppTheme.ON_GREEN,true);mark.setGravity(Gravity.CENTER);mark.setBackground(AppTheme.shape(this,AppTheme.GREEN,0,14));header.addView(mark,new LinearLayout.LayoutParams(dp(44),dp(44)));
-        LinearLayout brand=AppTheme.column(this);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,-2,1);bp.leftMargin=dp(12);header.addView(brand,bp);brand.addView(AppTheme.text(this,"星球花观察器",21,AppTheme.INK,true));TextView sub=AppTheme.text(this,"奇迹农场 · 照看每一株生长",12,AppTheme.MUTED,false);sub.setPadding(0,dp(5),0,0);brand.addView(sub);
+        LinearLayout brand=AppTheme.column(this);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,-2,1);bp.leftMargin=dp(12);header.addView(brand,bp);brand.addView(AppTheme.text(this,"奇迹农场工具箱",21,AppTheme.INK,true));TextView sub=AppTheme.text(this,"大果监测 · 自动制作 · 本地自动化",12,AppTheme.MUTED,false);sub.setPadding(0,dp(5),0,0);brand.addView(sub);
         permissions=AppTheme.text(this,"待连接",12,AppTheme.GREEN,true);permissions.setPadding(dp(10),dp(8),dp(10),dp(8));permissions.setBackground(AppTheme.shape(this,AppTheme.SOFT,0,14));header.addView(permissions);
         LinearLayout roleBar=row(root);TextView roleLabel=AppTheme.text(this,"当前设备 · 监测上传端",12,AppTheme.GREEN,true);roleBar.addView(roleLabel,new LinearLayout.LayoutParams(0,-2,1));
         Button stats=AppTheme.button(this,"统计",false);LinearLayout.LayoutParams statsLp=new LinearLayout.LayoutParams(dp(64),dp(36));statsLp.rightMargin=dp(6);roleBar.addView(stats,statsLp);stats.setOnClickListener(v->{if(save(false))startActivity(new Intent(this,StatisticsActivity.class));});
@@ -72,7 +72,7 @@ public final class MainActivity extends ThemeActivity {
             // Match the right edge of the centered page, including odd-pixel margins.
             int right=(r-l-width+1)/2;if(roleBar.getPaddingRight()!=right)roleBar.setPadding(0,0,right,0);
         });
-        feedback=AppTheme.text(this,"0.12.5 · 本机识别，安心看护",11,AppTheme.MUTED,false);feedback.setSingleLine(true);feedback.setEllipsize(android.text.TextUtils.TruncateAt.END);feedback.setPadding(dp(4),dp(5),dp(4),dp(7));root.addView(feedback,new LinearLayout.LayoutParams(-1,dp(26)));
+        feedback=AppTheme.text(this,RuntimeDiagnostics.versionName(this)+" · 模块化农场自动化助手",11,AppTheme.MUTED,false);feedback.setSingleLine(true);feedback.setEllipsize(android.text.TextUtils.TruncateAt.END);feedback.setPadding(dp(4),dp(5),dp(4),dp(7));root.addView(feedback,new LinearLayout.LayoutParams(-1,dp(26)));
         if(saved!=null&&mode!=null&&store.plant.id.equals(saved.getString("ui_form_plant",""))){threshold.setText(saved.getString("ui_threshold",threshold.getText().toString()));weightSeconds.setText(saved.getString("ui_weight_interval",weightSeconds.getText().toString()));nodeSeconds.setText(saved.getString("ui_node_interval",nodeSeconds.getText().toString()));}
         applyTabStyles();restoreScroll(page);updateStatus();
         if(!DeviceRole.chosen(this))root.post(()->roleDialog=DeviceRoleUi.choose(this));
@@ -80,9 +80,16 @@ public final class MainActivity extends ThemeActivity {
     private void buildOverview(){
         LinearLayout body=scrollPage(0);LinearLayout hero=AppTheme.card(body,null,null);
         GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff205f49,0xff34795c});gradient.setCornerRadius(dp(22));hero.setBackground(gradient);
-        text(hero,"农场正在发生什么",13,0xffcbe4d3,false);status=text(hero,"准备就绪",23,0xffffffff,true);status.setMinLines(2);status.setMaxLines(3);
-        summary=text(hero,"",13,0xffd9eddf,false);LinearLayout actions=row(hero);rowButton(actions,"开始监测",false,this::start);Button stop=rowButton(actions,"停止",false,()->{if(MonitorService.instance!=null)MonitorService.instance.stopMonitor("已停止");});stop.setTextColor(AppTheme.RED);
-        LinearLayout readings=AppTheme.card(body,"果实一览","切换这里只改变显示，已启用植株会继续巡检。");
+        text(hero,"自动化模块中心",13,0xffcbe4d3,false);status=text(hero,"准备就绪",22,0xffffffff,true);status.setMinLines(2);status.setMaxLines(4);
+        summary=text(hero,"",13,0xffd9eddf,false);LinearLayout actions=row(hero);rowButton(actions,"开始运行",false,this::start);Button stop=rowButton(actions,"停止",false,()->{if(MonitorService.instance!=null)MonitorService.instance.stopMonitor("已停止");});stop.setTextColor(AppTheme.RED);
+        LinearLayout craftCard=AppTheme.card(body,"扩展模块 · 自动加工工坊","独立加工管理界面：支持全部 21 种常驻灌溉器一键选做与 6 重防误点校验，可与大果监测并行协同。");
+        overviewCraftToggle=toggle(craftCard,"启用自动加工模块",new CraftSettings(this).enabled());
+        overviewCraftToggle.setOnCheckedChangeListener((v,on)->{if(syncing)return;new CraftSettings(this).setEnabled(on);if(MonitorService.instance!=null&&MonitorService.instance.isMonitoring())MonitorService.instance.stopMonitor("模块开关已更改，请重新开始");updateStatus();});
+        overviewCraftInfo=text(craftCard,"",13,AppTheme.MUTED,false);
+        LinearLayout craftBtns=row(craftCard);
+        rowButton(craftBtns,"打开加工工坊 →",true,()->{if(save(false))startActivity(new Intent(this,CraftActivity.class));});
+        rowButton(craftBtns,"游戏内悬浮标定",false,()->{MonitorService svc=MonitorService.instance;if(svc==null||!svc.isConnected()){notice("请先到设置页连接检测服务");showPage(3);return;}svc.requestCraftCalibration(3000,null);notice("请在 3 秒内切回游戏，悬浮标定条将自动出现");});
+        LinearLayout readings=AppTheme.card(body,"主模块 · 大果监测一览","切换这里只改变显示，已启用植株会继续巡检。");
         displayPlants=AppTheme.picker(readings,Collections.singletonList("暂无植株"));displayPlants.setContentDescription("选择要显示读数的植株");
         for(int i=0;i<4;i++){metrics[i]=text(readings,"",15,AppTheme.INK,false);metrics[i].setPadding(dp(12),dp(12),dp(12),dp(12));metrics[i].setBackground(AppTheme.shape(this,AppTheme.BG,0,12));}
         displayPlants.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int n,long id){if(!buildingSelectors&&n>=0&&n<profiles.size())displayId=profiles.get(n).id;updateMetrics();}});
@@ -176,7 +183,7 @@ public final class MainActivity extends ThemeActivity {
         LinearLayout cloud=AppTheme.card(body,"远程查看","平板上传最新读数，手机 APP 或浏览器查看。");cloudStatus=text(cloud,CloudUi.summary(this),13,AppTheme.MUTED,false);button(cloud,"配置服务器同步",false,()->CloudUi.show(this,this::updateStatus));button(cloud,"切换到远程查看端",false,()->{if(save(false))CloudUi.viewer(this);});
         LinearLayout guide=AppTheme.card(body,"使用与帮助",null);button(guide,"查看使用指南",false,()->{if(guideDialog==null||!guideDialog.isShowing())guideDialog=UserGuide.show(this);});
         button(guide,"打开应用系统设置",false,()->startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
-        diagnostics=text(guide,"",12,AppTheme.MUTED,false);text(body,"星球花观察器 0.12.5\n所有识别在本机完成",12,AppTheme.MUTED,false);
+        diagnostics=text(guide,"",12,AppTheme.MUTED,false);text(body,"奇迹农场工具箱 "+RuntimeDiagnostics.versionName(this)+"\n大果监测 · 自动化脚本 · 本机识别",12,AppTheme.MUTED,false);
     }
     private void showPage(int next){
         if(next==page)return;if(page==1&&!save(false))return;
@@ -189,15 +196,25 @@ public final class MainActivity extends ThemeActivity {
         view.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener(){public void onGlobalLayout(){view.getViewTreeObserver().removeOnGlobalLayoutListener(this);view.scrollTo(0,wanted);}});view.requestLayout();
     }
     private void persistNavigation(){SharedPreferences.Editor edit=ui.edit().putInt("ui_page",page);for(int i=0;i<4;i++)edit.putInt("ui_scroll_"+i,scrollY[i]);edit.apply();}
-    private void start(){if(profiles.isEmpty()){notice("先添加一株植物并完成标定");showPage(1);return;}if(!save(false))return;MonitorService service=MonitorService.instance;if(service==null||!service.isConnected()){notice("请先连接检测服务");showPage(3);return;}service.requestDelayedStart(5000);notice("请在 5 秒内切回游戏");}
+    private void start(){CraftSettings craft=new CraftSettings(this);if(profiles.isEmpty()&&!craft.enabled()){notice("请先添加一株植物或开启自动加工");startActivity(new Intent(this,CraftActivity.class));return;}if(!save(false))return;MonitorService service=MonitorService.instance;if(service==null||!service.isConnected()){notice("请先连接检测服务");showPage(3);return;}service.requestDelayedStart(5000);notice("请在 5 秒内切回游戏");}
     private void updateMetrics(){if(displayPlants==null)return;PlantProfile p=PlantCatalog.get(this).find(displayId);if(p==null){for(int i=0;i<4;i++)metrics[i].setVisibility(i==0?View.VISIBLE:View.GONE);metrics[0].setText("添加植株后，果实读数会出现在这里。");return;}SettingsStore selected=new SettingsStore(this,p);for(int i=0;i<4;i++){metrics[i].setVisibility(i<p.capacity?View.VISIBLE:View.GONE);if(i>=p.capacity)continue;String slot=HarvestPolicy.slot(i);LogText.set(metrics[i],"果实 "+slot+"    "+UiLog.metric(selected.p.getString("live_"+slot,""),selected.enabled(),selected.selected().contains(slot)||selected.nodes()));}}
     private void updatePlantStatus(){if(calibrationStatus==null)return;MonitorService svc=MonitorService.instance;continueCalibration.setEnabled(PendingCalibration.exists(this)&&(svc==null||!svc.calibrationCapturing()));calibrationStatus.setText(store.ready()?"位置已就绪":store.nodes()&&!store.regions().containsKey("weight_values")?"节点追踪需补标属性重量数字区域":"标定待补齐");String hint=store.p.getString("calibration_hint","");if(hint.contains("失败")||hint.contains("未完成"))calibrationStatus.setText(UiLog.state(hint));}
-    private void updateRecords(){if(records==null)return;if(!lastRecords.isEmpty()&&scrolls[2].getScrollY()>dp(48))return;String source=details?RuntimeDiagnostics.summary(this)+"\n\n"+LogTime.readable(ui.getString("status_history","")):LogTime.readable(ui.getString("info_history",ui.getString("status_history","")));if(source.equals(lastRecords))return;lastRecords=source;recordHeading.setText(details?"完整诊断 · 可长按复制":"最近动态");LogText.set(records,details?source:UiLog.history(source,false,100));if(records.getText().length()==0)records.setText("监测开始后，这里会显示采摘、提醒与异常。");}
+    private void updateRecords(){if(records==null)return;if(!lastRecords.isEmpty()&&scrolls[2].getScrollY()>dp(48))return;String source=details?RuntimeDiagnostics.summary(this)+"\n\n"+LogTime.readable(ui.getString("status_history","")):LogTime.readable(ui.getString("info_history",ui.getString("status_history","")));if(source.equals(lastRecords))return;lastRecords=source;recordHeading.setText(details?"完整诊断 · 可长按复制":"最近动态");LogText.set(records,details?source:UiLog.history(source,false,100));if(records.getText().length()==0)records.setText("运行开始后，这里会显示采摘、制作、提醒与异常。");}
     private void updateStatus(){
-        if(permissions==null)return;MonitorService service=MonitorService.instance;boolean connected=service!=null&&service.isConnected(),running=connected&&service.isMonitoring();permissions.setText(connected?(running?"监测中":"已连接"):"未连接");
+        if(permissions==null)return;MonitorService service=MonitorService.instance;boolean connected=service!=null&&service.isConnected(),running=connected&&service.isMonitoring();permissions.setText(connected?(running?"运行中":"已连接"):"未连接");
         if(page==3&&cloudStatus!=null)cloudStatus.setText(CloudUi.summary(this));
-        String raw=ui.getString("status","准备就绪");String current=service==null?raw:service.displayStatus(raw);status.setText(UiLog.state(current));int active=0;for(PlantProfile p:profiles)if(new SettingsStore(this,p).enabled())active++;summary.setText(active+" 株已启用   ·   "+(running?"按各自间隔巡检":connected?"回游戏即可开始":"先到设置连接服务"));
-        if(page==0)updateMetrics();if(page==1){syncing=true;for(String slot:slots.keySet())slots.get(slot).setChecked(store.selected().contains(slot));syncing=false;updatePlantStatus();}if(page==2)updateRecords();if(page==3){overlayStatus.setText(connected?"服务已连接 · 浮条与日志切回游戏后显示":"服务未连接 · 点击下方按钮开启检测服务");mailStatus.setText(MailUi.summary(this));diagnostics.setText("完整运行诊断可在“记录 → 诊断详情”查看。");}
+        String raw=ui.getString("status","准备就绪");String current=service==null?raw:service.displayStatus(raw);String stateText=UiLog.state(current);status.setTextSize(stateText.length()>22?16:22);status.setText(stateText);int active=0;for(PlantProfile p:profiles)if(new SettingsStore(this,p).enabled())active++;
+        CraftSettings craft=new CraftSettings(this);
+        String moduleLine="大果 "+active+" 株 · 加工 "+(craft.enabled()?craft.activePreset().displayName():"关闭");
+        summary.setText(moduleLine+"   ·   "+(running?"模块运行中":connected?"回游戏即可开始":"先到设置连接服务"));
+        if(page==0){
+            updateMetrics();
+            if(overviewCraftToggle!=null){syncing=true;overviewCraftToggle.setChecked(craft.enabled());syncing=false;}
+            if(overviewCraftInfo!=null)overviewCraftInfo.setText(craft.countdownText(System.currentTimeMillis())+"\n标定："+craft.calibrationSummary());
+        }
+        if(page==1){syncing=true;for(String slot:slots.keySet())slots.get(slot).setChecked(store.selected().contains(slot));syncing=false;updatePlantStatus();}
+        if(page==2)updateRecords();
+        if(page==3){overlayStatus.setText(connected?"服务已连接 · 浮条与日志切回游戏后显示":"服务未连接 · 点击下方按钮开启检测服务");mailStatus.setText(MailUi.summary(this));diagnostics.setText("完整运行诊断可在“记录 → 诊断详情”查看。");}
     }
     private void export(int request){Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(request==22?"application/json":"text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,request==22?"星球花检测记录.jsonl":"星球花运行诊断.txt");startActivityForResult(intent,request);}
     @Override protected void onSaveInstanceState(Bundle saved){if(root==null){super.onSaveInstanceState(saved);return;}rememberScroll();saved.putInt("ui_page",page);for(int i=0;i<4;i++)saved.putInt("ui_scroll_"+i,scrollY[i]);saved.putString("ui_display_plant",displayId);if(mode!=null){saved.putString("ui_form_plant",store.plant.id);saved.putString("ui_threshold",threshold.getText().toString());saved.putString("ui_weight_interval",weightSeconds.getText().toString());saved.putString("ui_node_interval",nodeSeconds.getText().toString());}super.onSaveInstanceState(saved);}

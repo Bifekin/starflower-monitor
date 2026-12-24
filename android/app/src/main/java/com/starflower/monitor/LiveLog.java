@@ -13,7 +13,7 @@ public final class LiveLog {
     private final WindowManager windows;
     private final OverlayWindow overlay=new OverlayWindow();
     private final LinearLayout panel,body;
-    private final TextView heading,action,history,capacity;
+    private final TextView heading,action,craftBanner,history,capacity;
     private final Button fold;
     private final TextView[] rows=new TextView[4];
     private final Spinner plants;
@@ -35,7 +35,7 @@ public final class LiveLog {
         float legend=android.text.Layout.getDesiredWidth(LogText.fruitLegend(4),paint)+dp(16);
         return Math.min(Math.max(dp(248),(int)Math.ceil(Math.max(reading,legend))),context.getResources().getDisplayMetrics().widthPixels-dp(24));
     }
-    private int expandedHeight(){return Math.min(dp(342),context.getResources().getDisplayMetrics().heightPixels-dp(66));}
+    private int expandedHeight(){return Math.min(dp(300),Math.max(dp(180),context.getResources().getDisplayMetrics().heightPixels-dp(92)));}
     private TextView text(String value,int size,int color,boolean bold){TextView t=AppTheme.text(context,value,size,color,bold);t.setText(LogText.format(value));return t;}
     private static void update(TextView view,String value){LogText.set(view,value);}
     public LiveLog(Context c){this(c,"star");}
@@ -49,6 +49,7 @@ public final class LiveLog {
         fold=AppTheme.button(c,"收起",false);fold.setTextSize(11);fold.setPadding(dp(7),0,dp(7),0);fold.setMinimumHeight(0);bar.addView(fold,new LinearLayout.LayoutParams(dp(50),dp(30)));
         body=AppTheme.column(c);panel.addView(body,new LinearLayout.LayoutParams(-1,0,1));
         action=text("准备就绪",13,AppTheme.GREEN,true);action.setMaxLines(2);action.setGravity(Gravity.CENTER_VERTICAL);body.addView(action,new LinearLayout.LayoutParams(-1,dp(40)));
+        craftBanner=text("",11,AppTheme.readingColor(0xff1565c0),true);craftBanner.setMaxLines(1);craftBanner.setEllipsize(android.text.TextUtils.TruncateAt.END);craftBanner.setPadding(dp(6),dp(3),dp(6),dp(3));craftBanner.setBackground(AppTheme.shape(c,AppTheme.SOFT,0,8));craftBanner.setOnClickListener(v->{try{c.startActivity(new Intent(c,CraftActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}catch(RuntimeException ignored){}});LinearLayout.LayoutParams craftLp=new LinearLayout.LayoutParams(-1,-2);craftLp.bottomMargin=dp(4);body.addView(craftBanner,craftLp);
         plants=AppTheme.picker(body,Collections.singletonList("选择植株"),true);plants.setContentDescription("选择浮窗显示的植株");View picker=(View)plants.getParent();LinearLayout.LayoutParams pp=(LinearLayout.LayoutParams)picker.getLayoutParams();pp.height=dp(34);pp.topMargin=0;pp.bottomMargin=dp(3);picker.setLayoutParams(pp);
         plants.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int n,long id){if(!choosing&&n>=0&&n<choices.size()&&!displayId.equals(choices.get(n).id)){displayId=choices.get(n).id;fruitScroll.post(()->fruitScroll.scrollTo(0,0));refreshRows();}}});
         capacity=text("",10,AppTheme.MUTED,false);capacity.setGravity(Gravity.CENTER_VERTICAL);capacity.setSingleLine(true);body.addView(capacity,new LinearLayout.LayoutParams(-1,dp(16)));
@@ -80,13 +81,27 @@ public final class LiveLog {
     public void anchorAbove(Rect value){toolbar=OverlayPolicy.anchor(toolbar,value);readHarvestButtons();if(toolbar!=null)panel.post(()->{dock();clamp();});}
     private void readHarvestButtons(){harvestButtons.clear();android.util.DisplayMetrics screen=context.getResources().getDisplayMetrics();for(PlantProfile plant:PlantCatalog.get(context).list()){SettingsStore profile=new SettingsStore(context,plant);if(profile.width()!=screen.widthPixels||Math.abs(profile.height()-screen.heightPixels)>dp(64))continue;Rect basket=profile.regions().get("basket");if(basket!=null&&basket.width()>0&&basket.height()>0)harvestButtons.add(basket);}}
     public void calibrationChanged(){readHarvestButtons();panel.post(this::clamp);}
-    private void dock(){if(toolbar!=null&&!store.p.getBoolean(key("pinned"),false)){position.x=toolbar.left;position.y=Math.max(0,toolbar.top-position.height-dp(8));}}
+    private void dock(){
+        if(!store.p.getBoolean(key("pinned"),false)){
+            if(toolbar!=null){position.x=toolbar.left;position.y=Math.max(0,toolbar.top-position.height-dp(10));}
+            else{position.x=dp(8);position.y=Math.max(dp(16),context.getResources().getDisplayMetrics().heightPixels-position.height-dp(86));}
+        }
+    }
     public Rect bounds(){if(closed||panel.getVisibility()!=View.VISIBLE)return null;int[] xy=new int[2];panel.getLocationOnScreen(xy);return new Rect(xy[0],xy[1],xy[0]+panel.getWidth(),xy[1]+panel.getHeight());}
     public boolean attached(){return !closed&&overlay.present();}
     private void refreshHistory(){String raw=LogTime.readable(store.p.getString("info_history",store.p.getString("status_history","")));if(raw.equals(lastHistory))return;lastHistory=raw;String recent=UiLog.history(raw,true,12);update(history,recent.isEmpty()?"采摘、提醒与异常会显示在这里":recent);}
     public void status(String message){if(message.isEmpty())return;update(action,UiLog.state(waiting.isEmpty()?message:waiting));refreshHistory();refreshRows();}
-    public void waiting(String value){waiting=value;update(action,UiLog.state(value.isEmpty()?store.p.getString("status","准备就绪"):value));}
+    public void waiting(String value){waiting=value;update(action,UiLog.state(value.isEmpty()?store.p.getString("status","准备就绪"):value));refreshCraftBanner();}
+    private void refreshCraftBanner(){
+        if(closed||craftBanner==null)return;
+        CraftSettings craft=new CraftSettings(context);
+        if(!craft.enabled()){craftBanner.setVisibility(View.GONE);return;}
+        craftBanner.setVisibility(View.VISIBLE);
+        String line="脚本 · "+craft.countdownText(System.currentTimeMillis());
+        if(!craftBanner.getText().toString().equals(line))craftBanner.setText(line);
+    }
     public void refreshRows(){
+        refreshCraftBanner();
         PlantCatalog catalog=PlantCatalog.get(context);
         if(catalogRevision!=catalog.revision()){
             choosing=true;choices=catalog.list();catalogRevision=catalog.revision();if(catalog.find(displayId)==null)displayId=catalog.defaultDisplay();List<CharSequence> labels=new ArrayList<>();int selected=0;

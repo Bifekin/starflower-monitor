@@ -56,9 +56,13 @@ public final class RuntimeDiagnostics extends Application {
         }
         return out.length()==0?"暂无异常记录":out.toString().trim();
     }
+    public static String versionName(Context context){
+        try{return context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName;}
+        catch(Exception ignored){return "0.13.0";}
+    }
     public static void export(Context context,OutputStream destination) throws IOException {
         Writer out=new OutputStreamWriter(destination,"UTF-8");SettingsStore store=new SettingsStore(context);
-        out.write("星球花运行诊断 0.11.4\n设备："+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+"\n");
+        out.write("奇迹农场工具箱运行诊断 "+versionName(context)+"\n设备："+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+"\n");
         out.write("无障碍服务："+store.p.getString("service_state","")+"\n运行保护："+store.p.getString("foreground_state","")+"\n");
         out.write("界面等待："+store.p.getString("management_wait_status","正常或已停止")+"\n");
         out.write(summary(context)+"\n\n最近完整日志：\n"+LogTime.readable(store.p.getString("status_history",""))+"\n历史运行诊断：\n");out.flush();
