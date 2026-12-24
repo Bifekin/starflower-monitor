@@ -16,6 +16,24 @@ public final class CraftSettings {
     public CraftSettings(Context c){
         this.context=c.getApplicationContext();
         this.p=this.context.getSharedPreferences("craft_module",Context.MODE_PRIVATE);
+        autoSeedDeviceProfileIfEmpty();
+    }
+
+    private void autoSeedDeviceProfileIfEmpty(){
+        DeviceProfile profile=DeviceProfile.current();
+        if(profile==null)return;
+        if(p.getBoolean("profile_seeded_"+profile.id,false))return;
+        if(!regions().isEmpty()||width()>0)return;
+        try{
+            applyDeviceProfile(profile);
+            p.edit().putBoolean("profile_seeded_"+profile.id,true).apply();
+        }catch(Exception ignored){}
+    }
+
+    public void applyDeviceProfile(DeviceProfile profile) throws JSONException {
+        if(profile==null)return;
+        saveRegions(profile.defaultRegions(),profile.width,profile.height,profile.gamePackage);
+        setStatus("已载入「"+profile.label+"」默认标定（"+profile.width+"×"+profile.height+"）");
     }
 
     public boolean enabled(){return !DeviceRole.viewer(context)&&p.getBoolean("enabled",false);}

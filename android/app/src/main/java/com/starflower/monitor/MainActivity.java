@@ -72,7 +72,8 @@ public final class MainActivity extends ThemeActivity {
             // Match the right edge of the centered page, including odd-pixel margins.
             int right=(r-l-width+1)/2;if(roleBar.getPaddingRight()!=right)roleBar.setPadding(0,0,right,0);
         });
-        feedback=AppTheme.text(this,RuntimeDiagnostics.versionName(this)+" · 模块化农场自动化助手",11,AppTheme.MUTED,false);feedback.setSingleLine(true);feedback.setEllipsize(android.text.TextUtils.TruncateAt.END);feedback.setPadding(dp(4),dp(5),dp(4),dp(7));root.addView(feedback,new LinearLayout.LayoutParams(-1,dp(26)));
+        DeviceProfile devProf=DeviceProfile.current();
+        feedback=AppTheme.text(this,RuntimeDiagnostics.versionName(this)+(devProf!=null?" · "+devProf.label+" 专版":" · 模块化农场自动化助手"),11,AppTheme.MUTED,false);feedback.setSingleLine(true);feedback.setEllipsize(android.text.TextUtils.TruncateAt.END);feedback.setPadding(dp(4),dp(5),dp(4),dp(7));root.addView(feedback,new LinearLayout.LayoutParams(-1,dp(26)));
         if(saved!=null&&mode!=null&&store.plant.id.equals(saved.getString("ui_form_plant",""))){threshold.setText(saved.getString("ui_threshold",threshold.getText().toString()));weightSeconds.setText(saved.getString("ui_weight_interval",weightSeconds.getText().toString()));nodeSeconds.setText(saved.getString("ui_node_interval",nodeSeconds.getText().toString()));}
         applyTabStyles();restoreScroll(page);updateStatus();
         if(!DeviceRole.chosen(this))root.post(()->roleDialog=DeviceRoleUi.choose(this));

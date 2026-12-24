@@ -86,7 +86,9 @@ public final class CraftActivity extends ThemeActivity {
         titleLp.leftMargin=dp(12);
         header.addView(titleCol,titleLp);
         titleCol.addView(AppTheme.text(this,"自动加工工坊",21,AppTheme.INK,true));
-        titleCol.addView(AppTheme.text(this,"独立加工模块 · 6 重防误点安全校验",12,AppTheme.MUTED,false));
+        DeviceProfile dpProfile=DeviceProfile.current();
+        String subTitle=dpProfile!=null?("适配专版："+dpProfile.label+" ("+dpProfile.width+"×"+dpProfile.height+") · 6 重安全校验"):"独立加工模块 · 6 重防误点安全校验";
+        titleCol.addView(AppTheme.text(this,subTitle,12,AppTheme.MUTED,false));
 
         serviceBadge=AppTheme.text(this,"未连接",12,AppTheme.GREEN,true);
         serviceBadge.setPadding(dp(10),dp(7),dp(10),dp(7));
@@ -213,6 +215,21 @@ public final class CraftActivity extends ThemeActivity {
         });
 
         calibrationStatus=text(advancedBody,"",13,AppTheme.GREEN,true);
+        if(dpProfile!=null){
+            Button loadProfile=AppTheme.button(this,"一键载入 "+dpProfile.label+" 默认标定（"+dpProfile.width+"×"+dpProfile.height+"）",false);
+            loadProfile.setTextColor(AppTheme.GREEN);
+            LinearLayout.LayoutParams lpProf=new LinearLayout.LayoutParams(-1,dp(42));
+            lpProf.topMargin=dp(6);lpProf.bottomMargin=dp(6);
+            advancedBody.addView(loadProfile,lpProf);
+            loadProfile.setOnClickListener(v->{
+                try{
+                    settings.applyDeviceProfile(dpProfile);
+                    lastStepSig="";
+                    refreshAll();
+                    toast("已恢复 "+dpProfile.label+" 默认标定");
+                }catch(Exception e){toast("载入失败："+e.getMessage());}
+            });
+        }
         stepList=AppTheme.column(this);
         advancedBody.addView(stepList,new LinearLayout.LayoutParams(-1,-2));
         Button clearCal=AppTheme.button(this,"清空全部脚本标定",false);

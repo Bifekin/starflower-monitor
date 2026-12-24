@@ -146,7 +146,7 @@ public final class CraftRunner {
             // Gate 2 + Gate 3 inside ocrFindAndTapCard (verifies 制作台, matches name+variant+duration, clicks row 准备)
             parsedCraftMins=ScriptEngine.ocrFindAndTapCard(
                 host,listArea,preset.effectiveKeyword(),preset.variantTag,skipEvents,expectedCraftMins,
-                preset.maxSwipes,Math.max(700,preset.stepDelayMs),token,pkg
+                DeviceProfile.minMaxSwipes(preset.maxSwipes),Math.max(700,preset.stepDelayMs),token,pkg
             );
         }else{
             if(!verifyRegionContains(host,listArea,0,0,token,"准备","耗时","制作台")){
@@ -198,11 +198,19 @@ public final class CraftRunner {
         return parsedCraftMins>0&&CraftCatalog.find(preset.id)!=null?(parsedCraftMins+1):preset.durationMinutes;
     }
 
+    /** UE4 UMG reference DPI scale factor relative to 1920x1080 (works across phones & 3:2/4:3/16:10 tablets). */
+    static float uiScale(int width,int height){
+        return Math.max(0.5f,Math.min(width/1920f,height/1080f));
+    }
+
     private boolean verifyRegionContains(AutomationHost host,Rect centerOrBox,int padX,int padY,long token,String... phrases) throws Exception {
         Bitmap frame=host.capture(token);
         Bitmap crop=null;
         try{
-            Rect r=padX==0&&padY==0?new Rect(centerOrBox):expand(centerOrBox,padX,padY,frame.getWidth(),frame.getHeight());
+            float scale=uiScale(frame.getWidth(),frame.getHeight());
+            int sx=padX==0?0:Math.round(padX*scale);
+            int sy=padY==0?0:Math.round(padY*scale);
+            Rect r=sx==0&&sy==0?new Rect(centerOrBox):expand(centerOrBox,sx,sy,frame.getWidth(),frame.getHeight());
             crop=FrameOps.crop(frame,r);
             List<PpOcr.Line> lines=host.ocr().lines(crop);
             return ScriptEngine.containsAny(lines,0.52,phrases);
@@ -216,8 +224,9 @@ public final class CraftRunner {
         Bitmap frame=host.capture(token);
         Bitmap putCrop=null,subCrop=null;
         try{
-            int sx=Math.max(120,Math.round(frame.getWidth()*0.075f));
-            int sy=Math.max(45,Math.round(frame.getHeight()*0.055f));
+            float scale=uiScale(frame.getWidth(),frame.getHeight());
+            int sx=Math.max(120,Math.round(180*scale));
+            int sy=Math.max(45,Math.round(62*scale));
             putCrop=FrameOps.crop(frame,expand(putAllRect,sx,sy,frame.getWidth(),frame.getHeight()));
             subCrop=FrameOps.crop(frame,expand(submitRect,sx,sy,frame.getWidth(),frame.getHeight()));
             boolean hasPut=ScriptEngine.containsAny(host.ocr().lines(putCrop),0.52,"一键放入","放入");
@@ -234,8 +243,9 @@ public final class CraftRunner {
         Bitmap frame=host.capture(token);
         Bitmap btnCrop=null,stripCrop=null;
         try{
+            float scale=uiScale(frame.getWidth(),frame.getHeight());
             // 4B-1: Check red vs yellow on 确定提交 button
-            int pad=Math.max(24,Math.max(submitRect.width(),submitRect.height()));
+            int pad=Math.max(Math.round(36*scale),Math.max(submitRect.width(),submitRect.height()));
             Rect sample=new Rect(
                 Math.max(0,submitRect.centerX()-pad),
                 Math.max(0,submitRect.centerY()-pad/2),
@@ -248,7 +258,6 @@ public final class CraftRunner {
             }
 
             // 4B-2: Check all a/b fractions in the "材料:" strip above 确定提交 (catches partial 2-material deficits like 1/1 + 0/2!)
-            float scale=frame.getHeight()/1080f;
             Rect strip=new Rect(
                 Math.max(0,submitRect.centerX()-Math.round(230*scale)),
                 Math.max(0,submitRect.top-Math.round(430*scale)),
@@ -273,7 +282,7 @@ public final class CraftRunner {
         Bitmap frame=host.capture(token);
         Bitmap btnCrop=null,modalCrop=null;
         try{
-            float scale=frame.getHeight()/1080f;
+            float scale=uiScale(frame.getWidth(),frame.getHeight());
             btnCrop=FrameOps.crop(frame,expand(confirmRect,Math.round(200*scale),Math.round(60*scale),frame.getWidth(),frame.getHeight()));
             List<PpOcr.Line> btnLines=host.ocr().lines(btnCrop);
             if(ScriptEngine.containsAny(btnLines,0.45,"出售","卖出","丢弃","分解","回收")){
@@ -325,7 +334,7 @@ public final class CraftRunner {
             Bitmap topLeft=null;
             boolean exitedSubmit=false;
             try{
-                float scale=frame.getHeight()/1080f;
+                float scale=uiScale(frame.getWidth(),frame.getHeight());
                 Rect backArea=new Rect(0,0,Math.min(frame.getWidth(),Math.round(frame.getWidth()*0.25f)),Math.min(frame.getHeight(),Math.round(frame.getHeight()*0.16f)));
                 topLeft=FrameOps.crop(frame,backArea);
                 List<PpOcr.Line> lines=host.ocr().lines(topLeft);
@@ -336,7 +345,9 @@ public final class CraftRunner {
                     host.tap(new Rect(bx-18,by-18,bx+18,by+18),token,pkg);
                     exitedSubmit=true;
                 }else if(ScriptEngine.containsAny(lines,0.48,"提交")){
-                    int bx=Math.round(frame.getWidth()*0.079f),by=Math.round(frame.getHeight()*0.063f);
+                    float aspect=frame.getWidth()/(float)Math.max(1,frame.getHeight());
+                    int bx=Math.round(frame.getWidth()*(aspect<1.8f?0.038f:0.079f));
+                    int by=Math.round(frame.getHeight()*(aspect<1.8f?0.057f:0.063f));
                     host.tap(new Rect(bx-18,by-18,bx+18,by+18),token,pkg);
                     exitedSubmit=true;
                 }

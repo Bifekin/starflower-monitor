@@ -404,7 +404,7 @@ public final class ScriptEngine {
             if(page<maxSwipes){
                 float xRatio=swipeXRatios[stagnant%swipeXRatios.length];
                 host.status("自动工具 · 列表暂未见「"+label+"」，平滑下滑（"+(page+1)+"/"+maxSwipes+"）");
-                swipeList(host,listArea,true,xRatio,0.56f,580,settleDelayMs,token,pkg);
+                swipeList(host,listArea,true,xRatio,DeviceProfile.swipeDistanceRatio(),580,settleDelayMs,token,pkg);
             }
         }
         throw new TargetNotFoundException("在制作台中未找到「"+label+"」（已下滑 "+maxSwipes+" 次），请检查工具名称、规格标签或增大最大下滑次数");
@@ -414,7 +414,7 @@ public final class ScriptEngine {
     public static void coordSwipeAndTap(AutomationHost host,Rect listArea,int fixedSwipes,Rect toolPoint,long settleDelayMs,long token,String pkg) throws Exception {
         for(int i=0;i<fixedSwipes;i++){
             host.status("自动工具 · 按设定平滑下滑列表（"+(i+1)+"/"+fixedSwipes+"）");
-            swipeList(host,listArea,true,0.67f,0.56f,580,settleDelayMs,token,pkg);
+            swipeList(host,listArea,true,0.67f,DeviceProfile.swipeDistanceRatio(),580,settleDelayMs,token,pkg);
         }
         tapStep(host,toolPoint,"自动工具 · 点击固定「准备」位置",settleDelayMs,token,pkg);
     }
