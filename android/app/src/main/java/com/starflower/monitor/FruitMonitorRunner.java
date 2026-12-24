@@ -145,6 +145,8 @@ public final class FruitMonitorRunner {
                     int groupWatermarkY=headerBotLocal;
                     int fruitIdx=0;
                     boolean scrolledInsideGroup=false;
+                    boolean justSubScrolled=false;
+                    List<FruitWatchRule.FruitReading> lastRowReadings=Collections.emptyList();
                     int maxGroupScrolls=matchedRule.isSingleFruit()?14:2;
 
                     for(int gScroll=0;gScroll<=maxGroupScrolls;gScroll++){
@@ -161,21 +163,33 @@ public final class FruitMonitorRunner {
                                 sawBottomClipped=true;
                                 break;
                             }
+                            List<FruitWatchRule.FruitReading> rowBatch=new ArrayList<>();
+                            int batchBaseIdx=fruitIdx;
                             for(FarmVision.TileSlot tile:row.occupiedTiles){
                                 host.checkActive(token,pkg);
-                                fruitIdx++;
+                                batchBaseIdx++;
                                 FruitWatchRule.FruitReading reading=readSingleFruit(
-                                    host,frame,scan,listRect,attrRect,matchedRule,cardIndex,fruitIdx,tile,
+                                    host,frame,scan,listRect,attrRect,matchedRule,cardIndex,batchBaseIdx,tile,
                                     expectedW,expectedH,alertMatureToo,token,pkg);
-                                // Note: if growing fruit was tapped, frame & scan may have updated inside readSingleFruit;
-                                // re-sync frame via holder!
-                                if(reading!=null){
-                                    readings.add(reading);
-                                    if(reading.isGrowing())growingCount++;
-                                    else if(reading.isMature())matureCount++;
-                                    if(reading.alerted)alertCount++;
-                                }
+                                if(reading!=null)rowBatch.add(reading);
                             }
+                            // Secondary safety guard against periodic identical-icon scroll overlap:
+                            // if the very first row right after a sub-scroll matches the exact weight/maturity sequence
+                            // of the previous bottom row (>=2 fruits), skip it as a boundary overlap!
+                            if(justSubScrolled&&isDuplicateBoundaryRow(lastRowReadings,rowBatch)){
+                                justSubScrolled=false;
+                                groupWatermarkY=Math.max(groupWatermarkY,row.bottom);
+                                continue;
+                            }
+                            justSubScrolled=false;
+                            for(FruitWatchRule.FruitReading rd:rowBatch){
+                                fruitIdx++;
+                                readings.add(rd);
+                                if(rd.isGrowing())growingCount++;
+                                else if(rd.isMature())matureCount++;
+                                if(rd.alerted)alertCount++;
+                            }
+                            if(!rowBatch.isEmpty())lastRowReadings=rowBatch;
                             groupWatermarkY=Math.max(groupWatermarkY,row.bottom);
                         }
 
@@ -187,18 +201,19 @@ public final class FruitMonitorRunner {
 
                         // Swipe UP inside listRect to reveal remaining rows of this group
                         int[] beforePixels=scan.pixels;
-                        Bitmap nextFrame=swipeListUp(host,listRect,0.50f,token,pkg,expectedW,expectedH);
+                        float innerSwipeFrac=0.50f;
+                        Bitmap nextFrame=swipeListUp(host,listRect,innerSwipeFrac,token,pkg,expectedW,expectedH);
                         FrameScan nextScan=scanListFrame(host.ocr(),nextFrame,listRect);
-                        int shift=FarmVision.measureVerticalScrollShift(beforePixels,nextScan.pixels,scan.w,scan.h);
+                        int maxExpectedShift=Math.round(listRect.height()*innerSwipeFrac*1.45f);
+                        int shift=FarmVision.measureVerticalScrollShift(beforePixels,nextScan.pixels,scan.w,scan.h,maxExpectedShift);
                         frame.recycle();
                         frame=nextFrame;
                         scan=nextScan;
                         if(shift<15){
-                            // Hit absolute bottom of scroll list — if there was a previously bottom-clipped row,
-                            // it can't move any higher; break cleanly.
                             break;
                         }
                         scrolledInsideGroup=true;
+                        justSubScrolled=true;
                         groupWatermarkY=Math.max(0,groupWatermarkY-shift);
                         headerTopLocal-=shift;
                         headerCyLocal-=shift;
@@ -235,9 +250,11 @@ public final class FruitMonitorRunner {
 
                 // Scroll outer list down to next page
                 int[] beforePixels=scan.pixels;
-                Bitmap nextFrame=swipeListUp(host,listRect,0.56f,token,pkg,expectedW,expectedH);
+                float outerSwipeFrac=0.56f;
+                Bitmap nextFrame=swipeListUp(host,listRect,outerSwipeFrac,token,pkg,expectedW,expectedH);
                 FrameScan nextScan=scanListFrame(host.ocr(),nextFrame,listRect);
-                int shift=FarmVision.measureVerticalScrollShift(beforePixels,nextScan.pixels,scan.w,scan.h);
+                int maxOuterShift=Math.round(listRect.height()*outerSwipeFrac*1.45f);
+                int shift=FarmVision.measureVerticalScrollShift(beforePixels,nextScan.pixels,scan.w,scan.h,maxOuterShift);
                 frame.recycle();
                 frame=nextFrame;
                 if(shift<15)break; // Reached bottom of farm list
@@ -524,6 +541,19 @@ public final class FruitMonitorRunner {
             if(FarmVision.plantNameMatches(headerName,r.name))return r;
         }
         return null;
+    }
+
+    /** True if two multi-fruit rows have identical weight/maturity readings (periodic scroll-boundary overlap guard). */
+    static boolean isDuplicateBoundaryRow(List<FruitWatchRule.FruitReading> prev,List<FruitWatchRule.FruitReading> curr){
+        if(prev==null||curr==null||prev.size()<2||prev.size()!=curr.size())return false;
+        for(int i=0;i<prev.size();i++){
+            FruitWatchRule.FruitReading a=prev.get(i),b=curr.get(i);
+            if(Double.isFinite(a.maturityPercent)!=Double.isFinite(b.maturityPercent))return false;
+            if(Double.isFinite(a.maturityPercent)&&Math.abs(a.maturityPercent-b.maturityPercent)>1.5)return false;
+            if(Double.isFinite(a.currentKg)!=Double.isFinite(b.currentKg))return false;
+            if(Double.isFinite(a.currentKg)&&Math.abs(a.currentKg-b.currentKg)>0.15)return false;
+        }
+        return true;
     }
 
     private static boolean allRulesAreSingle(List<FruitWatchRule> rules){
