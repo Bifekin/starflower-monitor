@@ -33,6 +33,12 @@ public final class Rules {
         double correction=p<=5?1:0.8;
         return kg*100/Math.min(100,p+correction);
     }
+    /** Exact linear growth final weight: currentWeight / (maturityPercent / 100). */
+    public static double linearFinalWeight(double kg,double p) {
+        if(!Double.isFinite(kg)||kg<=0||!Double.isFinite(p)||p<=0)return Double.NaN;
+        if(p>=100)return kg;
+        return kg*100.0/p;
+    }
     public static boolean node(double p) { return p>=9 && p<=99 && p==Math.floor(p) && ((int)p)%10==9; }
     public static int next(double p) { for(int n=9;n<=99;n+=10) if(n>=p) return n; return -1; }
     public static final class Alerts {

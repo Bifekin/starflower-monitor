@@ -20,11 +20,20 @@ public final class DeviceProfile {
     public final float listSwipeDistanceRatio;
     public final int recommendedMaxSwipes;
     private final Map<String,Rect> regions;
+    private final Map<String,Rect> fruitRegions;
 
     public DeviceProfile(
         String id,String label,String modelHint,String gamePackage,
         int width,int height,float listSwipeDistanceRatio,int recommendedMaxSwipes,
         Map<String,Rect> regions
+    ){
+        this(id,label,modelHint,gamePackage,width,height,listSwipeDistanceRatio,recommendedMaxSwipes,regions,null);
+    }
+
+    public DeviceProfile(
+        String id,String label,String modelHint,String gamePackage,
+        int width,int height,float listSwipeDistanceRatio,int recommendedMaxSwipes,
+        Map<String,Rect> regions,Map<String,Rect> fruitRegions
     ){
         this.id=id;
         this.label=label;
@@ -34,18 +43,29 @@ public final class DeviceProfile {
         this.height=height;
         this.listSwipeDistanceRatio=listSwipeDistanceRatio;
         this.recommendedMaxSwipes=recommendedMaxSwipes;
+        this.regions=copyRegions(regions);
+        this.fruitRegions=copyRegions(fruitRegions);
+    }
+
+    private static Map<String,Rect> copyRegions(Map<String,Rect> src){
         Map<String,Rect> copy=new LinkedHashMap<>();
-        if(regions!=null){
-            for(Map.Entry<String,Rect> e:regions.entrySet()){
+        if(src!=null){
+            for(Map.Entry<String,Rect> e:src.entrySet()){
                 if(e.getValue()!=null)copy.put(e.getKey(),new Rect(e.getValue()));
             }
         }
-        this.regions=Collections.unmodifiableMap(copy);
+        return Collections.unmodifiableMap(copy);
     }
 
     public Map<String,Rect> defaultRegions(){
         Map<String,Rect> copy=new LinkedHashMap<>();
         for(Map.Entry<String,Rect> e:regions.entrySet())copy.put(e.getKey(),new Rect(e.getValue()));
+        return copy;
+    }
+
+    public Map<String,Rect> defaultFruitRegions(){
+        Map<String,Rect> copy=new LinkedHashMap<>();
+        for(Map.Entry<String,Rect> e:fruitRegions.entrySet())copy.put(e.getKey(),new Rect(e.getValue()));
         return copy;
     }
 

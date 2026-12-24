@@ -47,6 +47,9 @@ public final class OcrEngine implements AutoCloseable {
     public PpOcr.Text card(Bitmap card) throws Exception {
         return CardReader.label(ocr,card);
     }
+    public FarmVision.TileLabel tileLabel(int[] listPixels,int listW,int listH,FarmVision.TileSlot tile) throws Exception {
+        return FarmVision.readTileLabel(ocr,listPixels,listW,listH,tile);
+    }
     public int presence(Bitmap card,Bitmap marker) throws Exception {return CardReader.presence(ocr,card,marker);}
     @Override public void close() throws Exception {ocr.close();}
 }

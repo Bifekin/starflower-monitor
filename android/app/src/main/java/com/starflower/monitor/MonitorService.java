@@ -112,8 +112,9 @@ public final class MonitorService extends AccessibilityService {
     private NodeTracker nodeTracker;
     private FloatingCalibrator floatingCalibrator;
     private CraftRunner craftRunner;
-    private volatile boolean craftRunning=false,screenOff=false;
-    private long craftRetryAfterElapsed=0;
+    private FruitMonitorRunner fruitRunner;
+    private volatile boolean craftRunning=false,dynamicFruitRunning=false,screenOff=false;
+    private long craftRetryAfterElapsed=0,dynamicFruitNextElapsed=0;
     private boolean screenReceiverRegistered=false;
     private final BroadcastReceiver screenReceiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent intent){
@@ -138,11 +139,15 @@ public final class MonitorService extends AccessibilityService {
     @Override protected void onServiceConnected() {
         super.onServiceConnected();settings=new SettingsStore(this);windows=(WindowManager)getSystemService(WINDOW_SERVICE);keyguard=getSystemService(KeyguardManager.class);
         craftRunner=new CraftRunner(this);
+        fruitRunner=new FruitMonitorRunner(this);
         floatingCalibrator=new FloatingCalibrator(this,windows,new FloatingCalibrator.Callbacks(){
             @Override public String foregroundPackage(){return activePackage();}
-            @Override public void testStep(CraftStep step,Rect target,Runnable finished){dispatchCalibratorTest(step,target,finished);}
-            @Override public void onClosed(boolean changed){
-                if(changed)status("脚本悬浮标定已保存："+new CraftSettings(MonitorService.this).calibrationSummary());
+            @Override public void testStep(boolean isBox,Rect target,Runnable finished){dispatchCalibratorTest(isBox,target,finished);}
+            @Override public void onClosed(FloatingCalibrator.Mode mode,boolean changed){
+                if(changed){
+                    if(mode==FloatingCalibrator.Mode.FRUIT)status("大果监测界面标定已保存："+new FruitMonitorSettings(MonitorService.this).calibrationSummary());
+                    else status("脚本悬浮标定已保存："+new CraftSettings(MonitorService.this).calibrationSummary());
+                }
                 restoreOverlays();
                 if(liveLog!=null)liveLog.refreshRows();
             }
@@ -164,7 +169,7 @@ public final class MonitorService extends AccessibilityService {
         for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore stored=new SettingsStore(this,plant);if(stored.p.getBoolean("harvest_inflight",false))stored.p.edit().putBoolean("harvest_review",true).apply();}
         try{createChannels();}catch(RuntimeException e){diagnostic("service_error","通知初始化失败："+message(e));}
         if(DeviceRole.viewer(this)){deviceRoleChanged();return;}
-        ensureOverlays();status(settings.ready()||new CraftSettings(this).ready()?"服务已连接，检测未自动开始；回游戏点浮条“开始”":"待命：回游戏点浮条“标定”配置植株或自动脚本");restoreOverlays();
+        ensureOverlays();status(settings.ready()||new FruitMonitorSettings(this).ready()||new CraftSettings(this).ready()?"服务已连接，检测未自动开始；回游戏点浮条“开始”":"待命：回游戏点浮条“标定”配置大果界面或自动脚本");restoreOverlays();
         CloudSync.connected(this);
         main.removeCallbacks(overlayWatchdog);main.postDelayed(overlayWatchdog,1200);
         if(PendingCalibration.exists(this))settings.p.edit().putString("calibration_hint","有未保存的标定截图；回首页点“继续标定”。这条提示不是退出原因。").apply();
@@ -239,7 +244,7 @@ public final class MonitorService extends AccessibilityService {
     private int dp(float value) {return Math.round(value*getResources().getDisplayMetrics().density);}
     private void status(String text) {
         SettingsStore cur=settings;
-        boolean skipPrefix=text.startsWith("自动工具")||text.startsWith("自动脚本")||text.startsWith("大果监测")||text.startsWith("脚本悬浮")||plantRuns.isEmpty();
+        boolean skipPrefix=text.startsWith("自动工具")||text.startsWith("自动脚本")||text.startsWith("大果监测")||text.startsWith("脚本悬浮")||dynamicFruitRunning||plantRuns.isEmpty();
         final String shown=running&&cur!=null&&!skipPrefix&&!text.startsWith(cur.plant.name+" · ")?cur.plant.name+" · "+text:text;
         if(cur!=null)cur.status(shown);
         CloudSync.status(this,shown);
@@ -290,7 +295,8 @@ public final class MonitorService extends AccessibilityService {
     private void notifyStatus(boolean visible) {
         try {
             if(visible){
-                String desc=!plantRuns.isEmpty()&&craftRunning?"大果监测 + 自动工具制作并行协同中":craftRunning?"自动工具制作脚本运行中 · 按设定定时领取与续做":"按已启用植物分别巡检 · 保持各自检测模式";
+                boolean hasFruit=dynamicFruitRunning||!plantRuns.isEmpty();
+                String desc=hasFruit&&craftRunning?"大果监测 + 自动工具制作并行协同中":craftRunning?"自动工具制作脚本运行中 · 按设定定时领取与续做":dynamicFruitRunning?"大果监测动态巡检中 · 自动识别单果/多果卡片":"按已启用植物分别巡检 · 保持各自检测模式";
                 Notification notice=notification("农场自动化正在运行",desc,"status",true);
                 if(Build.VERSION.SDK_INT>=34)startForeground(1,notice,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);else startForeground(1,notice);
                 foregroundRun=true;settings.p.edit().putString("foreground_state","运行保护已启用").apply();
@@ -313,9 +319,9 @@ public final class MonitorService extends AccessibilityService {
         row.addView(button("开始",this::startMonitor));row.addView(button("停止",()->stopMonitor("已停止")));row.addView(button("标定",this::toggleCalibrateMenu));
         row.addView(button("设置",()->{try{startActivity(new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}catch(RuntimeException e){calibrationFeedback("请从手机桌面打开星球花观察器："+message(e));}}));
         calibrateMenu=new LinearLayout(this);calibrateMenu.setGravity(Gravity.CENTER_VERTICAL);calibrateMenu.setPadding(dp(2),dp(2),dp(2),dp(4));calibrateMenu.setVisibility(View.GONE);
-        Button fruitCal=AppTheme.button(this,"植株截图标定",false);fruitCal.setTextSize(11);fruitCal.setMinHeight(dp(32));fruitCal.setMinimumHeight(dp(32));fruitCal.setPadding(dp(8),0,dp(8),0);
-        fruitCal.setOnClickListener(v->{calibrateMenu.setVisibility(View.GONE);calibrate();});
-        Button craftCal=AppTheme.button(this,"脚本标定",true);craftCal.setTextSize(11);craftCal.setMinHeight(dp(32));craftCal.setMinimumHeight(dp(32));craftCal.setPadding(dp(8),0,dp(8),0);
+        Button fruitCal=AppTheme.button(this,"大果标定",true);fruitCal.setTextSize(11);fruitCal.setMinHeight(dp(32));fruitCal.setMinimumHeight(dp(32));fruitCal.setPadding(dp(8),0,dp(8),0);
+        fruitCal.setOnClickListener(v->{calibrateMenu.setVisibility(View.GONE);openFruitCalibrator(null);});
+        Button craftCal=AppTheme.button(this,"脚本标定",false);craftCal.setTextSize(11);craftCal.setMinHeight(dp(32));craftCal.setMinimumHeight(dp(32));craftCal.setPadding(dp(8),0,dp(8),0);
         craftCal.setOnClickListener(v->{calibrateMenu.setVisibility(View.GONE);openFloatingCalibrator(null);});
         Button openWorkshop=AppTheme.button(this,"加工工坊",false);openWorkshop.setTextSize(11);openWorkshop.setMinHeight(dp(32));openWorkshop.setMinimumHeight(dp(32));openWorkshop.setPadding(dp(8),0,dp(8),0);
         openWorkshop.setOnClickListener(v->{calibrateMenu.setVisibility(View.GONE);try{startActivity(new Intent(this,CraftActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}catch(RuntimeException ignored){}});
@@ -413,10 +419,19 @@ public final class MonitorService extends AccessibilityService {
     }
     public void openFloatingCalibrator(String initialStepKey) {
         if(DeviceRole.viewer(this)||!isConnected()||floatingCalibrator==null)return;
-        stopMonitor("进入游戏内悬浮标定，监测已暂停");
+        stopMonitor("进入游戏内脚本悬浮标定，监测已暂停");
         main.post(()->{
             if(destroying||!connected)return;
-            floatingCalibrator.show(initialStepKey);
+            floatingCalibrator.show(FloatingCalibrator.Mode.CRAFT,initialStepKey);
+            restoreOverlays();
+        });
+    }
+    public void openFruitCalibrator(String initialStepKey) {
+        if(DeviceRole.viewer(this)||!isConnected()||floatingCalibrator==null)return;
+        stopMonitor("进入大果监测悬浮标定，监测已暂停");
+        main.post(()->{
+            if(destroying||!connected)return;
+            floatingCalibrator.show(FloatingCalibrator.Mode.FRUIT,initialStepKey);
             restoreOverlays();
         });
     }
@@ -426,6 +441,37 @@ public final class MonitorService extends AccessibilityService {
         long token=generation.get();
         main.postDelayed(()->{
             if(connected&&!destroying&&generation.get()==token)openFloatingCalibrator(initialStepKey);
+        },Math.max(0,delayMs));
+    }
+    public void requestFruitCalibration(long delayMs,String initialStepKey) {
+        if(DeviceRole.viewer(this)||!isConnected())return;
+        stopMonitor("准备大果监测界面标定，请切回游戏");
+        long token=generation.get();
+        main.postDelayed(()->{
+            if(connected&&!destroying&&generation.get()==token)openFruitCalibrator(initialStepKey);
+        },Math.max(0,delayMs));
+    }
+    public void runFruitTestScan(long delayMs) {
+        if(DeviceRole.viewer(this)||!isConnected())return;
+        FruitMonitorSettings fruit=new FruitMonitorSettings(this);
+        if(!fruit.ready()){status("大果监测界面尚未标定："+fruit.calibrationSummary());return;}
+        if(fruit.enabledRules().isEmpty()){status("请先在大果监测中至少启用一种植株");return;}
+        stopMonitor("请切回「植株管理」界面，稍后开始单次大果试扫");
+        long token=generation.incrementAndGet();
+        main.postDelayed(()->{
+            if(!connected||destroying||generation.get()!=token)return;
+            worker.execute(()->{
+                try{
+                    if(generation.get()!=token)return;
+                    ensureOcr();
+                    fruitRunner.runScan(craftHost,token,true);
+                    main.post(()->{if(liveLog!=null)liveLog.refreshRows();});
+                }catch(CancellationException ignored){}
+                catch(Exception e){
+                    new FruitMonitorSettings(this).setLastSummary("试扫未完成："+message(e));
+                    status("大果监测试扫未完成："+message(e));
+                }
+            });
         },Math.max(0,delayMs));
     }
     public void runCraftTest(boolean collectOnly,long delayMs) {
@@ -449,12 +495,12 @@ public final class MonitorService extends AccessibilityService {
             });
         },Math.max(0,delayMs));
     }
-    private void dispatchCalibratorTest(CraftStep step,Rect target,Runnable finished) {
+    private void dispatchCalibratorTest(boolean isBox,Rect target,Runnable finished) {
         main.postDelayed(()->{
             if(destroying||!connected){finished.run();return;}
             Path path=new Path();
             long duration;
-            if(step.kind==CraftStep.Kind.BOX){
+            if(isBox){
                 float cx=target.exactCenterX();
                 path.moveTo(cx,target.top+target.height()*0.76f);
                 path.lineTo(cx,target.top+target.height()*0.26f);
@@ -526,25 +572,36 @@ public final class MonitorService extends AccessibilityService {
         if(running)return;
         if(editingPlants){status("正在更新植株设置，请稍候");return;}
         if(calibration.busy()||(floatingCalibrator!=null&&floatingCalibrator.isOpen())){status("请先完成或关闭标定");return;}
+        FruitMonitorSettings fruitV2=new FruitMonitorSettings(this);
+        final boolean dynFruitOn=fruitV2.enabled();
+        if(dynFruitOn){
+            if(!fruitV2.ready()){status("大果监测界面尚未标定："+fruitV2.calibrationSummary());return;}
+            if(fruitV2.enabledRules().isEmpty()){status("大果监测已开启，但尚未勾选任何要监测的植株");return;}
+        }
         final List<PlantRun> planned=new ArrayList<>();
-        for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(!s.enabled())continue;
-            if(s.selected().isEmpty())continue;
-            if(!s.ready()){status(plant.name+(s.nodes()&&!s.regions().containsKey("weight_values")?"节点追踪需补标属性重量数字区域，原有标定保留":"尚未完成标定，请补齐或取消启用该植物"));return;}
-            planned.add(new PlantRun(s));
+        if(!dynFruitOn){
+            for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(!s.enabled())continue;
+                if(s.selected().isEmpty())continue;
+                if(!s.ready()){status(plant.name+(s.nodes()&&!s.regions().containsKey("weight_values")?"节点追踪需补标属性重量数字区域，原有标定保留":"尚未完成标定，请补齐或取消启用该植物"));return;}
+                planned.add(new PlantRun(s));
+            }
         }
         CraftSettings craft=new CraftSettings(this);
         final boolean craftOn=craft.enabled();
         if(craftOn&&!craft.ready()){status("自动工具制作尚未标定完整："+craft.calibrationSummary());return;}
-        if(planned.isEmpty()&&!craftOn){status("请至少启用一种植物（并勾选果位）或启用自动工具制作模块");return;}
-        if(!planned.isEmpty()&&craftOn&&!craft.coexistWithFruit()){status("当前关闭了双模块并行协同；请只启用「大果监测」或「自动工具制作」之一，或开启并行协同");return;}
+        boolean anyFruit=dynFruitOn||!planned.isEmpty();
+        if(!anyFruit&&!craftOn){status("请至少启用「大果监测」或「自动加工工坊」模块之一");return;}
+        if(anyFruit&&craftOn&&!craft.coexistWithFruit()){status("当前关闭了双模块并行协同；请只启用「大果监测」或「自动工具制作」之一，或开启并行协同");return;}
         if(craftOn&&craft.nextDueAt()==0){
             craft.saveRuntimeState(craft.startWithCollect()?CraftSettings.PHASE_COLLECT:CraftSettings.PHASE_CRAFT,0,craft.completedRounds());
         }
         calibration.closed(PendingCalibration.exists(this));calibrationFeedback("");
-        running=true;craftRunning=craftOn;craftRetryAfterElapsed=0;panelWaiting("");
+        running=true;craftRunning=craftOn;dynamicFruitRunning=dynFruitOn;
+        craftRetryAfterElapsed=0;dynamicFruitNextElapsed=0;panelWaiting("");
+        if(fruitRunner!=null)fruitRunner.resetAlerts();
         long token=generation.incrementAndGet();
         plantRuns.clear();plantRuns.addAll(planned);
-        String startMsg=!planned.isEmpty()&&craftOn?"大果监测与自动工具制作并行启动中…":craftOn?"自动工具制作模块已启动…":"正在加载本地识别模型，按各植物间隔轮流巡检…";
+        String startMsg=anyFruit&&craftOn?"大果监测与自动工具制作并行启动中…":craftOn?"自动工具制作模块已启动…":dynFruitOn?"大果监测动态巡检启动中（线性估重模式）…":"正在加载本地识别模型，按各植物间隔轮流巡检…";
         status(startMsg);notifyStatus(true);
         worker.execute(()->{
             if(!running||generation.get()!=token)return;
@@ -554,7 +611,7 @@ public final class MonitorService extends AccessibilityService {
             main.post(()->submitCycle(token));
         });
     }
-    public void stopMonitor(String reason) {running=false;craftRunning=false;panelWaiting("");generation.incrementAndGet();for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(s.p.getBoolean("harvest_inflight",false))s.p.edit().putBoolean("harvest_review",true).apply();}calibration.cancelCapture();main.removeCallbacks(tick);if(settings!=null)settings.p.edit().remove("management_wait_status").apply();status(reason);notifyStatus(false);}
+    public void stopMonitor(String reason) {running=false;craftRunning=false;dynamicFruitRunning=false;panelWaiting("");generation.incrementAndGet();for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(s.p.getBoolean("harvest_inflight",false))s.p.edit().putBoolean("harvest_review",true).apply();}calibration.cancelCapture();main.removeCallbacks(tick);if(settings!=null)settings.p.edit().remove("management_wait_status").apply();status(reason);notifyStatus(false);}
     public void requestDelayedStart(long delay) {
         if(DeviceRole.viewer(this))return;
         stopMonitor("请切回游戏，稍后开始运行");notifyStatus(true);long token=generation.get();
@@ -584,15 +641,19 @@ public final class MonitorService extends AccessibilityService {
         worker.execute(()->{
             if(!running||generation.get()!=token)return;
             long nowElapsed=SystemClock.elapsedRealtime(),nowWall=System.currentTimeMillis();
-            boolean fruitActive=!plantRuns.isEmpty();
+            boolean dynFruit=dynamicFruitRunning;
+            boolean fruitActive=dynFruit||!plantRuns.isEmpty();
             CraftSettings craftCfg=new CraftSettings(this);
             boolean craftActive=craftRunning&&craftCfg.enabled();
             if(!fruitActive&&!craftActive){stopMonitor("所有模块均已结束");return;}
 
             int plantIndex=-1;
             long fruitDue=Long.MAX_VALUE;
-            String fruitSubject="植物巡检";
-            if(fruitActive){
+            String fruitSubject="大果巡检";
+            if(dynFruit){
+                fruitDue=dynamicFruitNextElapsed;
+                fruitSubject="大果动态巡检";
+            }else if(!plantRuns.isEmpty()){
                 long[] due=new long[plantRuns.size()];for(int i=0;i<due.length;i++)due[i]=plantRuns.get(i).next;
                 plantIndex=PlantSchedule.next(due);
                 if(plantIndex>=0){fruitDue=plantRuns.get(plantIndex).next;fruitSubject=plantRuns.get(plantIndex).store.plant.name;}
@@ -624,6 +685,7 @@ public final class MonitorService extends AccessibilityService {
                     if(outcome.shouldReenterManagement&&fruitActive){
                         outsideManagement=true;
                         managementWatch.seen();
+                        dynamicFruitNextElapsed=0;
                         for(PlantRun r:plantRuns)r.next=0;
                     }
                 }catch(CancellationException ignored){return;}
@@ -642,6 +704,49 @@ public final class MonitorService extends AccessibilityService {
                     craftRetryAfterElapsed=SystemClock.elapsedRealtime()+(ManagementWatch.unavailable(e)?5_000L:30_000L);
                 }
                 if(running&&generation.get()==token)scheduleNext(token,SystemClock.elapsedRealtime()+500,fruitActive?"恢复大果监测":craftSubject);
+                return;
+            }
+
+            // RUN_FRUIT — Dynamic Large Fruit Monitor v2
+            if(dynFruit){
+                panelWaiting("");
+                long started=nowElapsed;
+                boolean success=false;
+                Exception failure=null;
+                FruitMonitorSettings fruitCfg=new FruitMonitorSettings(this);
+                try{
+                    ensureOcr();
+                    fruitRunner.runScan(craftHost,token,false);
+                    managementSeen();
+                    success=true;
+                    main.post(()->{if(liveLog!=null)liveLog.refreshRows();});
+                }catch(CancellationException ignored){return;}
+                catch(OutOfMemoryError e){
+                    closeModels();
+                    status("大果监测内存暂时不足，下轮继续重试");
+                    RuntimeDiagnostics.record(this,"识别内存不足","大果监测已释放模型，下轮自动重载");
+                }catch(Exception e){
+                    failure=e;
+                    fruitCfg.setLastSummary("等待重试："+message(e));
+                    status("大果监测："+message(e));
+                }finally{
+                    long end=SystemClock.elapsedRealtime();
+                    long intervalMs=fruitCfg.scanIntervalSec()*1000L;
+                    dynamicFruitNextElapsed=success?(started+intervalMs):(end+Math.min(15_000L,intervalMs));
+                    if(running&&generation.get()==token){
+                        if(ManagementWatch.unavailable(failure)||managementWatch.active())managementMissing(end,failure);
+                        long next=dynamicFruitNextElapsed;
+                        String subject="大果动态巡检";
+                        if(managementWatch.active()){next=end+managementWatch.remaining(end);subject="管理界面检查";}
+                        CraftSettings latestCraft=new CraftSettings(this);
+                        if(craftRunning&&latestCraft.enabled()){
+                            long craftRemain=Math.max(0,latestCraft.nextDueAt()-System.currentTimeMillis());
+                            long craftWake=Math.max(end+craftRemain,craftRetryAfterElapsed);
+                            if(craftWake<next){next=craftWake;subject="工具："+latestCraft.activePreset().name;}
+                        }
+                        scheduleNext(token,next,subject);
+                    }
+                }
                 return;
             }
 
