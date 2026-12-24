@@ -1,0 +1,570 @@
+package com.starflower.monitor;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import java.util.*;
+import org.json.JSONObject;
+
+/**
+ * Dynamic, zero-per-plant-box Large Fruit Monitor runner for 植株管理（奇迹农场）.
+ * Pure READ-ONLY inspection (never taps 菜篮 harvest or 解锁 unlock).
+ *
+ * Supports both official card display rules:
+ *  - 多果植株 (CARD_MULTI): each individual plant occupies one header card (#1, #2, #3...).
+ *  - 单果植株 (CARD_SINGLE): all plants of the same species fold under one header card (4-col multi-row grid).
+ *
+ * Linear growth final weight formula: 最终估重 = 当前重量 ÷ (成熟度% / 100).
+ */
+public final class FruitMonitorRunner {
+    public static final class ScanResult {
+        public final List<FruitWatchRule.FruitReading> readings;
+        public final int growingCount;
+        public final int matureCount;
+        public final int alertCount;
+        public final String summary;
+
+        public ScanResult(List<FruitWatchRule.FruitReading> readings,int growingCount,int matureCount,int alertCount,String summary){
+            this.readings=Collections.unmodifiableList(readings);
+            this.growingCount=growingCount;
+            this.matureCount=matureCount;
+            this.alertCount=alertCount;
+            this.summary=summary;
+        }
+    }
+
+    private final Context context;
+    /** Dedup tracker per fruit slot key ("ruleId:cardIdx:fruitIdx") -> last observed maturity% while alerted. */
+    private final Map<String,Double> alertedMaturity=new HashMap<>();
+
+    public FruitMonitorRunner(Context context){
+        this.context=context.getApplicationContext();
+    }
+
+    public void resetAlerts(){alertedMaturity.clear();}
+
+    public ScanResult runScan(AutomationHost host,long token,boolean oneShotTest) throws Exception {
+        FruitMonitorSettings cfg=new FruitMonitorSettings(context);
+        if(!cfg.ready())throw new IllegalStateException("大果监测界面尚未标定："+cfg.calibrationSummary());
+        List<FruitWatchRule> enabledRules=cfg.enabledRules();
+        if(enabledRules.isEmpty())throw new IllegalStateException("请先在大果监测中至少启用一种要监测的植株");
+
+        Map<String,Rect> regions=cfg.regions();
+        Rect listRect=regions.get(FruitStep.LIST_AREA.key);
+        Rect attrRect=regions.get(FruitStep.ATTR_AREA.key);
+        String pkg=cfg.game();
+        int expectedW=cfg.width(),expectedH=cfg.height();
+
+        host.status("大果监测 · 正在核验植株管理界面…");
+        Bitmap frame=captureVerifiedPage(host,cfg,regions,expectedW,expectedH,token,pkg);
+        List<FruitWatchRule.FruitReading> readings=new ArrayList<>();
+        Map<String,Integer> multiCardCounts=new HashMap<>();
+        Set<String> singleDone=new HashSet<>();
+        int growingCount=0,matureCount=0,alertCount=0;
+        boolean alertMatureToo=cfg.alertMatureToo();
+
+        try{
+            // Check fast-path: if monitoring ONLY 1 single-fruit species and its header is already visible on screen,
+            // scan it directly in place without unnecessary top-scroll!
+            boolean inPlaceFastPath=false;
+            if(enabledRules.size()==1&&enabledRules.get(0).isSingleFruit()){
+                FrameScan init=scanListFrame(host.ocr(),frame,listRect);
+                for(FarmVision.HeaderRow h:init.headers){
+                    if(FarmVision.plantNameMatches(h.name,enabledRules.get(0).name)){
+                        inPlaceFastPath=true;
+                        break;
+                    }
+                }
+            }
+
+            if(!inPlaceFastPath){
+                // Scroll smoothly to top of 植株管理 list so multi-fruit copies (#1..#K) are numbered deterministically.
+                host.status("大果监测 · 回到植株列表顶部…");
+                frame=scrollToTop(host,frame,listRect,token,pkg);
+            }
+
+            int processedUntilY=-1;
+            int maxPages=18;
+            for(int page=0;page<maxPages;page++){
+                host.checkActive(token,pkg);
+                FrameScan scan=scanListFrame(host.ocr(),frame,listRect);
+
+                // Walk visible headers top-to-bottom. Because expanding/collapsing or sub-scrolling mutates frame,
+                // restart header discovery cleanly after processing any matched header!
+                while(true){
+                    FarmVision.HeaderRow nextMatch=null;
+                    FruitWatchRule matchedRule=null;
+                    for(FarmVision.HeaderRow h:scan.headers){
+                        if(h.centerY<=processedUntilY+14)continue;
+                        FruitWatchRule r=findMatchingRule(h.name,enabledRules,singleDone);
+                        if(r!=null){
+                            nextMatch=h;matchedRule=r;
+                            break;
+                        }
+                        // Non-watched header above next match: advance processedUntilY only if no match before it
+                    }
+                    if(nextMatch==null){
+                        if(!scan.headers.isEmpty()){
+                            processedUntilY=Math.max(processedUntilY,scan.headers.get(scan.headers.size()-1).centerY);
+                        }
+                        break;
+                    }
+
+                    processedUntilY=nextMatch.centerY;
+                    int cardIndex=matchedRule.isSingleFruit()
+                        ?1
+                        :multiCardCounts.merge(matchedRule.id,1,Integer::sum);
+                    String cardLabel=matchedRule.isSingleFruit()
+                        ?matchedRule.name+"（单果折叠）"
+                        :matchedRule.name+" #"+cardIndex;
+                    host.status("大果监测 · 扫描 "+cardLabel+"…");
+
+                    boolean wasExpanded=nextMatch.isExpanded();
+                    int headerTopLocal=nextMatch.top;
+                    int headerBotLocal=nextMatch.bottom;
+                    int headerCyLocal=nextMatch.centerY;
+
+                    if(!wasExpanded){
+                        Rect toggleTap=toScreenRect(listRect,nextMatch.toggleLeft,nextMatch.toggleTop,nextMatch.toggleRight,nextMatch.toggleBottom);
+                        host.tap(toggleTap,token,pkg);
+                        host.sleep(550,token,pkg);
+                        frame.recycle();frame=null;
+                        frame=captureChecked(host,expectedW,expectedH,token,pkg);
+                        scan=scanListFrame(host.ocr(),frame,listRect);
+                        FarmVision.HeaderRow refreshed=locateHeaderNear(scan.headers,matchedRule.name,headerCyLocal,listRect.height());
+                        if(refreshed!=null){
+                            headerTopLocal=refreshed.top;
+                            headerBotLocal=refreshed.bottom;
+                            headerCyLocal=refreshed.centerY;
+                            processedUntilY=Math.max(processedUntilY,headerCyLocal);
+                        }
+                    }
+
+                    // Inner loop: read ALL fruit rows belonging to this header (handles >4 fruits across multiple rows
+                    // for single-fruit collapsed groups AND headers near bottom whose first row opened off-screen).
+                    int groupWatermarkY=headerBotLocal;
+                    int fruitIdx=0;
+                    boolean scrolledInsideGroup=false;
+                    int maxGroupScrolls=matchedRule.isSingleFruit()?14:2;
+
+                    for(int gScroll=0;gScroll<=maxGroupScrolls;gScroll++){
+                        FarmVision.HeaderRow nextHeader=findFirstHeaderBelow(scan.headers,headerTopLocal+Math.max(24,Math.round(listRect.width()*0.055f)));
+                        int bandTop=Math.max(0,groupWatermarkY-6);
+                        int bandBot=nextHeader!=null?Math.max(bandTop,nextHeader.top-4):listRect.height();
+
+                        List<FarmVision.FruitRow> rows=FarmVision.detectFruitRows(scan.pixels,scan.w,scan.h,bandTop,bandBot);
+                        boolean sawBottomClipped=false;
+
+                        for(FarmVision.FruitRow row:rows){
+                            if(row.centerY<=groupWatermarkY+10)continue;
+                            if(row.bottomClipped){
+                                sawBottomClipped=true;
+                                break;
+                            }
+                            for(FarmVision.TileSlot tile:row.occupiedTiles){
+                                host.checkActive(token,pkg);
+                                fruitIdx++;
+                                FruitWatchRule.FruitReading reading=readSingleFruit(
+                                    host,frame,scan,listRect,attrRect,matchedRule,cardIndex,fruitIdx,tile,
+                                    expectedW,expectedH,alertMatureToo,token,pkg);
+                                // Note: if growing fruit was tapped, frame & scan may have updated inside readSingleFruit;
+                                // re-sync frame via holder!
+                                if(reading!=null){
+                                    readings.add(reading);
+                                    if(reading.isGrowing())growingCount++;
+                                    else if(reading.isMature())matureCount++;
+                                    if(reading.alerted)alertCount++;
+                                }
+                            }
+                            groupWatermarkY=Math.max(groupWatermarkY,row.bottom);
+                        }
+
+                        // Stop inner scroll once next plant header is cleanly visible below this group!
+                        if(nextHeader!=null)break;
+                        // For multi-fruit plant, once we read at least one complete row with no bottom-clipped row, done!
+                        if(matchedRule.isMultiFruit()&&fruitIdx>0&&!sawBottomClipped)break;
+                        if(gScroll>=maxGroupScrolls)break;
+
+                        // Swipe UP inside listRect to reveal remaining rows of this group
+                        int[] beforePixels=scan.pixels;
+                        Bitmap nextFrame=swipeListUp(host,listRect,0.50f,token,pkg,expectedW,expectedH);
+                        FrameScan nextScan=scanListFrame(host.ocr(),nextFrame,listRect);
+                        int shift=FarmVision.measureVerticalScrollShift(beforePixels,nextScan.pixels,scan.w,scan.h);
+                        frame.recycle();
+                        frame=nextFrame;
+                        scan=nextScan;
+                        if(shift<15){
+                            // Hit absolute bottom of scroll list — if there was a previously bottom-clipped row,
+                            // it can't move any higher; break cleanly.
+                            break;
+                        }
+                        scrolledInsideGroup=true;
+                        groupWatermarkY=Math.max(0,groupWatermarkY-shift);
+                        headerTopLocal-=shift;
+                        headerCyLocal-=shift;
+                        processedUntilY=Math.max(-1,processedUntilY-shift);
+                    }
+
+                    if(matchedRule.isSingleFruit()){
+                        singleDone.add(matchedRule.id);
+                    }
+
+                    // Tidy collapse: if header started collapsed and is still on screen (didn't scroll off during huge group),
+                    // collapse it back so the remaining list stays compact!
+                    boolean allSingleComplete=allRulesAreSingle(enabledRules)&&singleDone.size()>=enabledRules.size();
+                    if(!wasExpanded&&!scrolledInsideGroup&&!allSingleComplete){
+                        FarmVision.HeaderRow toCollapse=locateHeaderNear(scan.headers,matchedRule.name,headerCyLocal,listRect.height());
+                        if(toCollapse!=null&&toCollapse.isExpanded()){
+                            Rect toggleTap=toScreenRect(listRect,toCollapse.toggleLeft,toCollapse.toggleTop,toCollapse.toggleRight,toCollapse.toggleBottom);
+                            host.tap(toggleTap,token,pkg);
+                            host.sleep(450,token,pkg);
+                            frame.recycle();frame=null;
+                            frame=captureChecked(host,expectedW,expectedH,token,pkg);
+                            scan=scanListFrame(host.ocr(),frame,listRect);
+                            FarmVision.HeaderRow afterCollapse=locateHeaderNear(scan.headers,matchedRule.name,headerCyLocal,listRect.height());
+                            if(afterCollapse!=null)processedUntilY=Math.max(processedUntilY,afterCollapse.centerY);
+                        }
+                    }
+
+                    if(allSingleComplete)break;
+                }
+
+                // Early exit if every enabled rule is single-fruit and all have been scanned!
+                if(allRulesAreSingle(enabledRules)&&singleDone.size()>=enabledRules.size())break;
+                if(inPlaceFastPath)break;
+
+                // Scroll outer list down to next page
+                int[] beforePixels=scan.pixels;
+                Bitmap nextFrame=swipeListUp(host,listRect,0.56f,token,pkg,expectedW,expectedH);
+                FrameScan nextScan=scanListFrame(host.ocr(),nextFrame,listRect);
+                int shift=FarmVision.measureVerticalScrollShift(beforePixels,nextScan.pixels,scan.w,scan.h);
+                frame.recycle();
+                frame=nextFrame;
+                if(shift<15)break; // Reached bottom of farm list
+                processedUntilY=Math.max(-1,processedUntilY-shift);
+            }
+        }finally{
+            if(frame!=null&&!frame.isRecycled())frame.recycle();
+        }
+
+        long now=System.currentTimeMillis();
+        String summary=buildSummary(readings,growingCount,matureCount,alertCount,oneShotTest);
+        cfg.saveScanResults(readings,now,summary);
+        Journal.append(context,new JSONObject()
+            .put("module","fruit_v2")
+            .put("event",oneShotTest?"test_scan":"scan")
+            .put("total_fruits",readings.size())
+            .put("growing",growingCount)
+            .put("mature",matureCount)
+            .put("alerts",alertCount)
+            .put("summary",summary));
+        host.status("大果监测 · "+summary);
+        return new ScanResult(readings,growingCount,matureCount,alertCount,summary);
+    }
+
+    private FruitWatchRule.FruitReading readSingleFruit(
+        AutomationHost host,Bitmap currentFrame,FrameScan currentScan,
+        Rect listRect,Rect attrRect,FruitWatchRule rule,int cardIndex,int fruitIndex,
+        FarmVision.TileSlot tile,int expectedW,int expectedH,boolean alertMatureToo,
+        long token,String pkg
+    ) throws Exception {
+        long observedAt=System.currentTimeMillis();
+        FarmVision.TileLabel label;
+        try{
+            label=host.ocr().tileLabel(currentScan.pixels,currentScan.w,currentScan.h,tile);
+        }catch(Exception unread){
+            return new FruitWatchRule.FruitReading(
+                rule.id,rule.name,rule.cardType,cardIndex,fruitIndex,
+                Double.NaN,Double.NaN,Double.NaN,rule.thresholdKg,false,observedAt);
+        }
+
+        double percent=label.percent;
+        double currentKg=Double.NaN;
+        double estKg=Double.NaN;
+
+        if(label.isMature()){
+            // Mature fruit already shows exact weight directly on tile — zero taps required!
+            currentKg=label.ripeKg;
+            estKg=label.ripeKg;
+        }else if(label.isGrowing()&&percent>0){
+            // Growing fruit (<100%): tap tile safely inside listRect to open middle attribute card and read 重量!
+            Rect tileScreen=toScreenRect(listRect,tile.left,tile.top,tile.right,tile.bottom);
+            host.tap(tileScreen,token,pkg);
+            host.sleep(600,token,pkg);
+            Bitmap attrFrame=captureChecked(host,expectedW,expectedH,token,pkg);
+            try{
+                // If selection border didn't register on 1st tap (e.g. slight lag), tap once more.
+                if(!FrameOps.selectedCard(attrFrame,tileScreen)){
+                    attrFrame.recycle();
+                    host.tap(tileScreen,token,pkg);
+                    host.sleep(650,token,pkg);
+                    attrFrame=captureChecked(host,expectedW,expectedH,token,pkg);
+                }
+                // Re-read tile percent on the SAME frame as weight so linear math uses synchronized (kg, percent)
+                int[] freshListPx=cropPixels(attrFrame,listRect);
+                try{
+                    FarmVision.TileLabel freshLabel=host.ocr().tileLabel(freshListPx,listRect.width(),listRect.height(),tile);
+                    if(freshLabel.isMature()){
+                        percent=100;
+                        currentKg=freshLabel.ripeKg;
+                        estKg=freshLabel.ripeKg;
+                    }else if(freshLabel.isGrowing()&&freshLabel.percent>0){
+                        percent=freshLabel.percent;
+                    }
+                }catch(Exception ignored){}
+
+                if(percent<100){
+                    currentKg=readAttrWeightWithScroll(host,attrFrame,attrRect,expectedW,expectedH,token,pkg);
+                    estKg=Rules.linearFinalWeight(currentKg,percent);
+                }
+            }finally{
+                if(!attrFrame.isRecycled())attrFrame.recycle();
+            }
+        }
+
+        boolean shouldAlert=false;
+        String slotKey=rule.id+":"+cardIndex+":"+fruitIndex;
+        if(Double.isFinite(estKg)&&Double.isFinite(percent)){
+            Double prevMat=alertedMaturity.get(slotKey);
+            if(prevMat!=null&&percent<prevMat){
+                // Maturity dropped -> new fruit spawned in this slot; re-arm alert!
+                alertedMaturity.remove(slotKey);
+            }
+            boolean eligible=(percent<100)||(alertMatureToo&&percent>=100);
+            if(eligible&&estKg>=rule.thresholdKg&&!alertedMaturity.containsKey(slotKey)){
+                alertedMaturity.put(slotKey,percent);
+                shouldAlert=true;
+            }
+        }
+
+        FruitWatchRule.FruitReading reading=new FruitWatchRule.FruitReading(
+            rule.id,rule.name,rule.cardType,cardIndex,fruitIndex,
+            percent,currentKg,estKg,rule.thresholdKg,shouldAlert,observedAt);
+
+        if(shouldAlert){
+            String title="大果达标 · "+rule.name+" "+reading.slotLabel();
+            String body=String.format(Locale.CHINA,"当前 %.1fkg / %.0f%% → 线性估重 %.2fkg（阈值 %.1fkg）",
+                currentKg,percent,estKg,rule.thresholdKg);
+            host.notifyUser(title,body);
+            Journal.append(context,new JSONObject()
+                .put("module","fruit_v2").put("event","large_fruit_alert")
+                .put("plant",rule.name).put("card_type",rule.cardType)
+                .put("card_index",cardIndex).put("fruit_index",fruitIndex)
+                .put("maturity_percent",percent).put("weight_kg",currentKg)
+                .put("linear_est_kg",estKg).put("threshold_kg",rule.thresholdKg));
+            MailSettings mail=new MailSettings(context);
+            if(mail.enabled()&&MailSecret.exists(context)){
+                MailDispatcher.enqueue(context,"[大果提醒] "+title,body+"\n公式：线性估重 = 重量 ÷ 成熟度%",false);
+            }
+        }
+        return reading;
+    }
+
+    /**
+     * Read 重量 (kg) from the middle attribute card.
+     * If many mutations push the 重量 row below the visible card fold, smoothly scrolls inside attrRect once and retries.
+     */
+    private double readAttrWeightWithScroll(
+        AutomationHost host,Bitmap initialFrame,Rect attrRect,int expectedW,int expectedH,long token,String pkg
+    ) throws Exception {
+        try{
+            return parseAttrFromFrame(host.ocr(),initialFrame,attrRect);
+        }catch(Exception firstFail){
+            // Scroll UP inside lower half of attrRect (never touches left harvest/lock buttons!)
+            float cx=attrRect.exactCenterX();
+            float y1=attrRect.top+attrRect.height()*0.84f;
+            float y2=attrRect.top+attrRect.height()*0.46f;
+            host.swipe(cx,y1,cx,y2,420,token,pkg);
+            host.sleep(450,token,pkg);
+            Bitmap scrolled=captureChecked(host,expectedW,expectedH,token,pkg);
+            try{
+                return parseAttrFromFrame(host.ocr(),scrolled,attrRect);
+            }finally{
+                scrolled.recycle();
+            }
+        }
+    }
+
+    private double parseAttrFromFrame(OcrEngine ocr,Bitmap frame,Rect attrRect) throws Exception {
+        Bitmap crop=FrameOps.crop(frame,attrRect);
+        try{
+            List<PpOcr.Line> lines=ocr.lines(crop);
+            return FarmVision.parseAttrWeightKg(lines,crop.getWidth(),crop.getHeight());
+        }finally{
+            crop.recycle();
+        }
+    }
+
+    private Bitmap captureVerifiedPage(
+        AutomationHost host,FruitMonitorSettings cfg,Map<String,Rect> regions,
+        int expectedW,int expectedH,long token,String pkg
+    ) throws Exception {
+        Bitmap frame=captureChecked(host,expectedW,expectedH,token,pkg);
+        try{
+            if(verifyOnPlantManagement(host.ocr(),frame,regions.get(FruitStep.LIST_AREA.key))){
+                Bitmap out=frame;frame=null;return out;
+            }
+            // If we are on the 门牌 page and MANAGE_ENTRY is calibrated, verify "植株管理" text before entering!
+            Rect entry=regions.get(FruitStep.MANAGE_ENTRY.key);
+            if(entry!=null){
+                Rect checkRect=expandClamped(entry,180,70,frame.getWidth(),frame.getHeight());
+                Bitmap crop=FrameOps.crop(frame,checkRect);
+                boolean hasEntry;
+                try{
+                    hasEntry=FarmVision.isPlantManagementPage(host.ocr().lines(crop));
+                }finally{crop.recycle();}
+                if(hasEntry){
+                    host.status("大果监测 · 在门牌页检测到「植株管理」，正在进入…");
+                    host.tap(entry,token,pkg);
+                    host.sleep(900,token,pkg);
+                    frame.recycle();frame=null;
+                    frame=captureChecked(host,expectedW,expectedH,token,pkg);
+                    if(verifyOnPlantManagement(host.ocr(),frame,regions.get(FruitStep.LIST_AREA.key))){
+                        Bitmap out=frame;frame=null;return out;
+                    }
+                }
+            }
+            throw new ManagementWatch.Unavailable("当前不在「植株管理」界面，请先打开门牌 → 植株管理");
+        }finally{
+            if(frame!=null&&!frame.isRecycled())frame.recycle();
+        }
+    }
+
+    private boolean verifyOnPlantManagement(OcrEngine ocr,Bitmap frame,Rect listRect) throws Exception {
+        // Check top-left title bar ("植株管理（奇迹农场）")
+        Rect titleRect=new Rect(0,0,Math.round(frame.getWidth()*0.42f),Math.round(frame.getHeight()*0.14f));
+        Bitmap titleCrop=FrameOps.crop(frame,titleRect);
+        try{
+            if(FarmVision.isPlantManagementPage(ocr.lines(titleCrop)))return true;
+        }finally{titleCrop.recycle();}
+
+        // Fallback: check header chrome directly above listRect ("搜索 / 筛选 / 全部展开")
+        int top=Math.max(0,listRect.top-Math.round(listRect.width()*0.11f));
+        int bot=Math.min(frame.getHeight(),listRect.top+10);
+        if(bot-top>=24){
+            Bitmap barCrop=FrameOps.crop(frame,new Rect(listRect.left,top,listRect.right,bot));
+            try{
+                if(FarmVision.isPlantManagementPage(ocr.lines(barCrop)))return true;
+            }finally{barCrop.recycle();}
+        }
+        return false;
+    }
+
+    private Bitmap scrollToTop(AutomationHost host,Bitmap frame,Rect listRect,long token,String pkg) throws Exception {
+        int w=frame.getWidth(),h=frame.getHeight();
+        int[] prevPx=cropPixels(frame,listRect);
+        for(int i=0;i<5;i++){
+            float cx=listRect.exactCenterX();
+            float y1=listRect.top+listRect.height()*0.22f;
+            float y2=listRect.top+listRect.height()*0.82f;
+            host.swipe(cx,y1,cx,y2,360,token,pkg);
+            host.sleep(420,token,pkg);
+            Bitmap next=captureChecked(host,w,h,token,pkg);
+            int[] nextPx=cropPixels(next,listRect);
+            // Measure downward scroll as upward shift from next -> prev
+            int shift=FarmVision.measureVerticalScrollShift(nextPx,prevPx,listRect.width(),listRect.height());
+            frame.recycle();
+            frame=next;
+            prevPx=nextPx;
+            if(shift<15)break;
+        }
+        return frame;
+    }
+
+    private Bitmap swipeListUp(AutomationHost host,Rect listRect,float fraction,long token,String pkg,int expectedW,int expectedH) throws Exception {
+        float cx=listRect.exactCenterX();
+        float startY=listRect.top+listRect.height()*(0.50f+fraction*0.48f);
+        float endY=listRect.top+listRect.height()*(0.50f-fraction*0.48f);
+        host.swipe(cx,startY,cx,endY,450,token,pkg);
+        host.sleep(480,token,pkg);
+        return captureChecked(host,expectedW,expectedH,token,pkg);
+    }
+
+    private Bitmap captureChecked(AutomationHost host,int expectedW,int expectedH,long token,String pkg) throws Exception {
+        host.checkActive(token,pkg);
+        Bitmap frame=host.capture(token);
+        if(frame.getWidth()!=expectedW||frame.getHeight()!=expectedH){
+            int fw=frame.getWidth(),fh=frame.getHeight();
+            frame.recycle();
+            throw new IllegalArgumentException("屏幕尺寸与大果监测标定不一致（标定 "+expectedW+"×"+expectedH+"，当前 "+fw+"×"+fh+"）");
+        }
+        return frame;
+    }
+
+    private static final class FrameScan {
+        final int[] pixels;
+        final int w,h;
+        final List<FarmVision.HeaderRow> headers;
+        FrameScan(int[] pixels,int w,int h,List<FarmVision.HeaderRow> headers){
+            this.pixels=pixels;this.w=w;this.h=h;this.headers=headers;
+        }
+    }
+
+    private FrameScan scanListFrame(OcrEngine ocr,Bitmap frame,Rect listRect) throws Exception {
+        Bitmap crop=FrameOps.crop(frame,listRect);
+        try{
+            int[] px=FrameOps.pixels(crop);
+            List<PpOcr.Line> lines=ocr.lines(crop);
+            List<FarmVision.HeaderRow> headers=FarmVision.detectHeaders(px,crop.getWidth(),crop.getHeight(),lines);
+            return new FrameScan(px,crop.getWidth(),crop.getHeight(),headers);
+        }finally{
+            crop.recycle();
+        }
+    }
+
+    private static int[] cropPixels(Bitmap frame,Rect rect){
+        Bitmap crop=FrameOps.crop(frame,rect);
+        try{return FrameOps.pixels(crop);}finally{crop.recycle();}
+    }
+
+    private static FruitWatchRule findMatchingRule(String headerName,List<FruitWatchRule> rules,Set<String> singleDone){
+        if(headerName==null||headerName.isEmpty())return null;
+        for(FruitWatchRule r:rules){
+            if(r.isSingleFruit()&&singleDone.contains(r.id))continue;
+            if(FarmVision.plantNameMatches(headerName,r.name))return r;
+        }
+        return null;
+    }
+
+    private static boolean allRulesAreSingle(List<FruitWatchRule> rules){
+        for(FruitWatchRule r:rules)if(r.isMultiFruit())return false;
+        return !rules.isEmpty();
+    }
+
+    private static FarmVision.HeaderRow locateHeaderNear(List<FarmVision.HeaderRow> headers,String name,int expectedCy,int listH){
+        FarmVision.HeaderRow best=null;
+        int bestDist=Integer.MAX_VALUE;
+        for(FarmVision.HeaderRow h:headers){
+            if(!FarmVision.plantNameMatches(h.name,name))continue;
+            int d=Math.abs(h.centerY-expectedCy);
+            if(d<bestDist&&d<=Math.max(120,listH/3)){bestDist=d;best=h;}
+        }
+        return best;
+    }
+
+    private static FarmVision.HeaderRow findFirstHeaderBelow(List<FarmVision.HeaderRow> headers,int minY){
+        for(FarmVision.HeaderRow h:headers){
+            if(h.centerY>=minY)return h;
+        }
+        return null;
+    }
+
+    private static Rect toScreenRect(Rect parent,int l,int t,int r,int b){
+        return new Rect(parent.left+l,parent.top+t,parent.left+r,parent.top+b);
+    }
+
+    private static Rect expandClamped(Rect r,int dx,int dy,int w,int h){
+        return new Rect(Math.max(0,r.left-dx),Math.max(0,r.top-dy),Math.min(w,r.right+dx),Math.min(h,r.bottom+dy));
+    }
+
+    private static String buildSummary(List<FruitWatchRule.FruitReading> readings,int growing,int mature,int alerts,boolean test){
+        if(readings.isEmpty()){
+            return (test?"试扫完成：":"巡检完成：")+"未发现已勾选植株的在长或成熟果实";
+        }
+        StringBuilder sb=new StringBuilder();
+        sb.append(test?"试扫完成：共读 ":"已扫 ").append(readings.size()).append(" 颗（");
+        sb.append("生长 ").append(growing).append(" · 成熟 ").append(mature).append("）");
+        if(alerts>0)sb.append(" · ★ ").append(alerts).append(" 颗大果达标！");
+        return sb.toString();
+    }
+}

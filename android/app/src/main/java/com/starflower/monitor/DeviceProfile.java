@@ -20,11 +20,20 @@ public final class DeviceProfile {
     public final float listSwipeDistanceRatio;
     public final int recommendedMaxSwipes;
     private final Map<String,Rect> regions;
+    private final Map<String,Rect> fruitRegions;
 
     public DeviceProfile(
         String id,String label,String modelHint,String gamePackage,
         int width,int height,float listSwipeDistanceRatio,int recommendedMaxSwipes,
         Map<String,Rect> regions
+    ){
+        this(id,label,modelHint,gamePackage,width,height,listSwipeDistanceRatio,recommendedMaxSwipes,regions,null);
+    }
+
+    public DeviceProfile(
+        String id,String label,String modelHint,String gamePackage,
+        int width,int height,float listSwipeDistanceRatio,int recommendedMaxSwipes,
+        Map<String,Rect> regions,Map<String,Rect> fruitRegions
     ){
         this.id=id;
         this.label=label;
@@ -34,18 +43,29 @@ public final class DeviceProfile {
         this.height=height;
         this.listSwipeDistanceRatio=listSwipeDistanceRatio;
         this.recommendedMaxSwipes=recommendedMaxSwipes;
+        this.regions=copyRegions(regions);
+        this.fruitRegions=copyRegions(fruitRegions);
+    }
+
+    private static Map<String,Rect> copyRegions(Map<String,Rect> src){
         Map<String,Rect> copy=new LinkedHashMap<>();
-        if(regions!=null){
-            for(Map.Entry<String,Rect> e:regions.entrySet()){
+        if(src!=null){
+            for(Map.Entry<String,Rect> e:src.entrySet()){
                 if(e.getValue()!=null)copy.put(e.getKey(),new Rect(e.getValue()));
             }
         }
-        this.regions=Collections.unmodifiableMap(copy);
+        return Collections.unmodifiableMap(copy);
     }
 
     public Map<String,Rect> defaultRegions(){
         Map<String,Rect> copy=new LinkedHashMap<>();
         for(Map.Entry<String,Rect> e:regions.entrySet())copy.put(e.getKey(),new Rect(e.getValue()));
+        return copy;
+    }
+
+    public Map<String,Rect> defaultFruitRegions(){
+        Map<String,Rect> copy=new LinkedHashMap<>();
+        for(Map.Entry<String,Rect> e:fruitRegions.entrySet())copy.put(e.getKey(),new Rect(e.getValue()));
         return copy;
     }
 
@@ -70,13 +90,21 @@ public final class DeviceProfile {
         r.put(CraftStep.SUBMIT.key,new Rect(1255,915,1335,975));        // ⑦ 确定提交 (1295, 945)
         r.put(CraftStep.CONFIRM.key,new Rect(1680,1250,1760,1310));     // ⑧ 确认制作 (1720, 1280)
         r.put(CraftStep.COLLECT.key,new Rect(2105,1225,2165,1285));     // ⑨ 获取工具 NPC交互 (2135, 1255)
+
+        Map<String,Rect> fr=new LinkedHashMap<>();
+        fr.put(FruitStep.LIST_AREA.key,new Rect(1540,305,2585,1485));   // ① 植株管理右侧可滑列表区域 (1045x1180)
+        fr.put(FruitStep.ATTR_AREA.key,new Rect(775,313,1498,1315));    // ② 屏幕中部果实属性卡片 (含「重量 XX.X公斤」)
+        fr.put(FruitStep.EXPAND_ALL.key,new Rect(2320,222,2565,285));   // ③ 右上角「全部展开」按钮
+        fr.put(FruitStep.MANAGE_EXIT.key,new Rect(68,70,145,142));      // ④ 左上角退出植株管理返回箭头
+        fr.put(FruitStep.MANAGE_ENTRY.key,new Rect(2080,990,2250,1090));// ⑤ 门牌页「植株管理」入口卡片
+
         return new DeviceProfile(
             "vivo_pad_air_2800x1840",
             "vivo Pad Air",
             "PA2353",
             "com.tencent.letsgo",
             2800,1840,
-            0.54f,12,r
+            0.54f,12,r,fr
         );
     }
 
