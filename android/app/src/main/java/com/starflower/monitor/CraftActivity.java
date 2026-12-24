@@ -159,8 +159,8 @@ public final class CraftActivity extends ThemeActivity {
         stopBtn.setTextColor(AppTheme.RED);
         rowButton(mainBtns,"悬浮标定",false,()->launchCalibration(null));
 
-        // Card 2: One-tap 21 permanent irrigation tool picker
-        LinearLayout catalogCard=AppTheme.card(body,"选择要加工的工具","已内置全部 21 种常驻灌溉器（催熟 / 营养 / 超能），点一下即可切换，自动匹配图标规格与耗时，不受赛季前 3 个活动道具增减影响。");
+        // Card 2: Built-in tool picker (21 irrigation + Event Spray Gun 3-material picker + Lightning/Meteor Wands)
+        LinearLayout catalogCard=AppTheme.card(body,"选择要加工的工具","已内置 21 种灌溉器 + 活动喷枪（支持自选催熟/营养/超能原料）+ 雷击/流星魔杖，自动适配顶部 3 槽位活动道具出现与消失。");
         categoryRow=row(catalogCard);
         LinearLayout.LayoutParams catLp=(LinearLayout.LayoutParams)categoryRow.getLayoutParams();
         catLp.topMargin=dp(8);catLp.bottomMargin=dp(4);
@@ -249,15 +249,16 @@ public final class CraftActivity extends ThemeActivity {
         categoryRow.removeAllViews();
         String[][] cats={
             {CraftCatalog.CAT_ALL,"全部"},
+            {CraftCatalog.CAT_SPECIAL,"特殊"},
             {CraftCatalog.CAT_RIPEN,"催熟"},
             {CraftCatalog.CAT_NUTRI,"营养"},
             {CraftCatalog.CAT_SUPER,"超能"},
-            {CraftCatalog.CAT_CUSTOM,"自定义"}
+            {CraftCatalog.CAT_CUSTOM,"自定"}
         };
         for(String[] c:cats){
             boolean active=c[0].equals(selectedCategory);
             Button chip=AppTheme.button(this,c[1],active);
-            chip.setTextSize(12);chip.setMinimumHeight(dp(34));chip.setPadding(dp(4),0,dp(4),0);
+            chip.setTextSize(11);chip.setMinimumHeight(dp(34));chip.setPadding(dp(2),0,dp(2),0);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(34),1);
             lp.setMargins(dp(2),0,dp(2),0);
             categoryRow.addView(chip,lp);
@@ -265,7 +266,7 @@ public final class CraftActivity extends ThemeActivity {
         }
 
         specRow.removeAllViews();
-        if(CraftCatalog.CAT_CUSTOM.equals(selectedCategory)){specRow.setVisibility(View.GONE);return;}
+        if(CraftCatalog.CAT_CUSTOM.equals(selectedCategory)||CraftCatalog.CAT_SPECIAL.equals(selectedCategory)){specRow.setVisibility(View.GONE);return;}
         specRow.setVisibility(View.VISIBLE);
         String[][] specs={{"all","全部规格"},{"3小时","3小时"},{"9小时","9小时"},{"1小时","1小时"}};
         for(String[] s:specs){
@@ -345,20 +346,95 @@ public final class CraftActivity extends ThemeActivity {
         }
 
         int shown=0;
-        for(CraftCatalog.Entry e:CraftCatalog.ALL){
-            if(!CraftCatalog.CAT_ALL.equals(selectedCategory)&&!e.category.equals(selectedCategory))continue;
-            if(!"all".equals(selectedSpec)&&!e.variantTag.equals(selectedSpec))continue;
+        boolean showSpecial=(CraftCatalog.CAT_ALL.equals(selectedCategory)&&"all".equals(selectedSpec))||CraftCatalog.CAT_SPECIAL.equals(selectedCategory);
+        if(showSpecial){
+            addEventSpraySelectorCard(active);
             shown++;
-            boolean isSelected=e.id.equals(active.id);
-            String meta="耗时 "+e.craftDurationLabel()+" · "+e.materialHint;
-            addToolRow(e.name,e.variantTag,meta,isSelected,()->{
-                settings.selectCatalogEntry(e);
-                stopIfRunning("已切换加工工具："+e.displayName());
-                toast("已切换为 "+e.displayName()+"（耗时 "+e.craftDurationLabel()+"）");
-                lastListSig="";refreshAll();
-            },null);
+            for(CraftCatalog.Entry w:CraftCatalog.WANDS){
+                shown++;
+                boolean isSelected=w.id.equals(active.id);
+                String meta="耗时 "+w.craftDurationLabel()+" · "+w.materialHint;
+                addToolRow(w.name,"魔杖",meta,isSelected,()->{
+                    settings.selectCatalogEntry(w);
+                    stopIfRunning("已切换加工工具："+w.displayName());
+                    toast("已切换为 "+w.displayName()+"（耗时 "+w.craftDurationLabel()+"）");
+                    lastListSig="";refreshAll();
+                },null);
+            }
+        }
+        if(!CraftCatalog.CAT_SPECIAL.equals(selectedCategory)){
+            for(CraftCatalog.Entry e:CraftCatalog.ALL){
+                if(CraftCatalog.CAT_SPECIAL.equals(e.category))continue;
+                if(!CraftCatalog.CAT_ALL.equals(selectedCategory)&&!e.category.equals(selectedCategory))continue;
+                if(!"all".equals(selectedSpec)&&!e.variantTag.equals(selectedSpec))continue;
+                shown++;
+                boolean isSelected=e.id.equals(active.id);
+                String meta="耗时 "+e.craftDurationLabel()+" · "+e.materialHint;
+                addToolRow(e.name,e.variantTag,meta,isSelected,()->{
+                    settings.selectCatalogEntry(e);
+                    stopIfRunning("已切换加工工具："+e.displayName());
+                    toast("已切换为 "+e.displayName()+"（耗时 "+e.craftDurationLabel()+"）");
+                    lastListSig="";refreshAll();
+                },null);
+            }
         }
         if(shown==0)text(catalogList,"该筛选条件下暂无工具，请切换分类或规格。",13,AppTheme.MUTED,false);
+    }
+
+    /** Dedicated interactive card for seasonal Event Spray Gun (<xx>喷枪) with inline 催熟 / 营养 / 超能 raw-material selector. */
+    private void addEventSpraySelectorCard(CraftPreset active){
+        CraftCatalog.Entry activeEvent=CraftCatalog.isEventSprayId(active.id)?CraftCatalog.find(active.id):null;
+        boolean selected=activeEvent!=null;
+
+        LinearLayout card=AppTheme.column(this);
+        card.setPadding(dp(11),dp(10),dp(11),dp(10));
+        card.setBackground(AppTheme.shape(this,selected?AppTheme.SOFT:AppTheme.BG,selected?AppTheme.GREEN:AppTheme.LINE,12));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.topMargin=dp(6);
+        catalogList.addView(card,lp);
+
+        LinearLayout top=new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(top,new LinearLayout.LayoutParams(-1,-2));
+
+        TextView badge=AppTheme.text(this,"活动",11,AppTheme.readingColor(0xffb45309),true);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(dp(6),dp(4),dp(6),dp(4));
+        badge.setBackground(AppTheme.shape(this,AppTheme.WHITE,AppTheme.LINE,8));
+        top.addView(badge,new LinearLayout.LayoutParams(dp(48),-2));
+
+        LinearLayout titleCol=AppTheme.column(this);
+        LinearLayout.LayoutParams tlp=new LinearLayout.LayoutParams(0,-2,1);
+        tlp.leftMargin=dp(10);tlp.rightMargin=dp(6);
+        top.addView(titleCol,tlp);
+        titleCol.addView(AppTheme.text(this,"活动喷枪（自动识别 <xx>喷枪）",14,selected?AppTheme.GREEN:AppTheme.INK,true));
+        String subText=selected
+            ?("当前原料："+activeEvent.variantTag+" · 耗时 2小时 · "+activeEvent.materialHint)
+            :"耗时 2小时 · 自动识别顶部前 3 槽「活动」喷枪（不限名称/图标），未开放时自动安全暂停";
+        TextView sub=AppTheme.text(this,subText,11,AppTheme.MUTED,false);
+        sub.setPadding(0,dp(2),0,0);
+        titleCol.addView(sub);
+
+        TextView state=AppTheme.text(this,selected?"✓ 当前":"选原料",12,selected?AppTheme.GREEN:AppTheme.MUTED,selected);
+        top.addView(state);
+
+        LinearLayout matRow=row(card);
+        LinearLayout.LayoutParams mlp=(LinearLayout.LayoutParams)matRow.getLayoutParams();
+        mlp.topMargin=dp(8);mlp.bottomMargin=0;
+        for(CraftCatalog.Entry ev:CraftCatalog.EVENT_SPRAYS){
+            boolean matActive=ev.id.equals(active.id);
+            Button btn=AppTheme.button(this,ev.variantTag,matActive);
+            btn.setTextSize(12);btn.setMinimumHeight(dp(34));btn.setPadding(dp(4),0,dp(4),0);
+            LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(0,dp(34),1);
+            blp.setMargins(dp(3),0,dp(3),0);
+            matRow.addView(btn,blp);
+            btn.setOnClickListener(v->{
+                settings.selectCatalogEntry(ev);
+                stopIfRunning("已切换活动喷枪原料："+ev.variantTag);
+                toast("已切换为 活动喷枪（"+ev.variantTag+"）");
+                lastListSig="";refreshAll();
+            });
+        }
     }
 
     private void addToolRow(String name,String badgeText,String meta,boolean selected,Runnable onSelect,Runnable onDelete){
@@ -371,7 +447,7 @@ public final class CraftActivity extends ThemeActivity {
         catalogList.addView(item,lp);
         item.setOnClickListener(v->onSelect.run());
 
-        int badgeColor="9小时".equals(badgeText)?AppTheme.readingColor(0xff713e9d):"3小时".equals(badgeText)?AppTheme.readingColor(0xff1565c0):AppTheme.GREEN;
+        int badgeColor="9小时".equals(badgeText)?AppTheme.readingColor(0xff713e9d):"3小时".equals(badgeText)?AppTheme.readingColor(0xff1565c0):"魔杖".equals(badgeText)?AppTheme.readingColor(0xffb45309):AppTheme.GREEN;
         TextView pill=AppTheme.text(this,badgeText,11,badgeColor,true);
         pill.setGravity(Gravity.CENTER);
         pill.setPadding(dp(6),dp(4),dp(6),dp(4));

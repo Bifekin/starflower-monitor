@@ -139,15 +139,27 @@ public final class CraftRunner {
 
         Rect listArea=regions.get(CraftStep.LIST_AREA.key);
         int parsedCraftMins=-1;
+        String discoveredTitle="";
         CraftCatalog.Entry catalogEntry=CraftCatalog.find(preset.id);
-        boolean skipEvents=catalogEntry!=null;
+        boolean isEventSpray=catalogEntry!=null&&catalogEntry.isEventSpray();
+        boolean skipEvents=catalogEntry!=null&&!isEventSpray;
         int expectedCraftMins=catalogEntry!=null?catalogEntry.craftMinutes:-1;
         if(CraftPreset.MODE_OCR.equals(preset.locateMode)){
-            // Gate 2 + Gate 3 inside ocrFindAndTapCard (verifies 制作台, matches name+variant+duration, clicks row 准备)
-            parsedCraftMins=ScriptEngine.ocrFindAndTapCard(
-                host,listArea,preset.effectiveKeyword(),preset.variantTag,skipEvents,expectedCraftMins,
-                DeviceProfile.minMaxSwipes(preset.maxSwipes),Math.max(700,preset.stepDelayMs),token,pkg
-            );
+            ScriptEngine.LocateResult loc;
+            if(isEventSpray){
+                loc=ScriptEngine.ocrFindAndTapEventSpray(
+                    host,listArea,catalogEntry.eventSlotIndex,catalogEntry.eventMaterialKey,
+                    preset.displayName(),Math.max(700,preset.stepDelayMs),token,pkg
+                );
+            }else{
+                // Gate 2 + Gate 3 inside ocrFindAndTapCard (verifies 制作台, matches name+variant+duration, pre-checks 0/b, clicks row 准备)
+                loc=ScriptEngine.ocrFindAndTapCard(
+                    host,listArea,preset.effectiveKeyword(),preset.variantTag,skipEvents,expectedCraftMins,
+                    DeviceProfile.minMaxSwipes(preset.maxSwipes),Math.max(700,preset.stepDelayMs),token,pkg
+                );
+            }
+            parsedCraftMins=loc.parsedCraftMinutes;
+            discoveredTitle=loc.discoveredTitle;
         }else{
             if(!verifyRegionContains(host,listArea,0,0,token,"准备","耗时","制作台")){
                 throw new ScriptEngine.SafetyAbortException("未检测到「制作台」界面，已中止坐标操作避免误点");
@@ -179,7 +191,7 @@ public final class CraftRunner {
         // Gate 5: Verify the 「制作物品」 confirmation modal actually appeared (never blindly click confirm!)
         Rect confirmRect=regions.get(CraftStep.CONFIRM.key);
         try{
-            verifyConfirmModal(host,confirmRect,preset,token);
+            verifyConfirmModal(host,confirmRect,preset,discoveredTitle,token);
         }catch(ScriptEngine.SafetyAbortException abort){
             if(abort.getMessage()!=null&&abort.getMessage().contains("可能材料未齐仅部分提交")){
                 abandonPendingPrep(host,regions,token,pkg);
@@ -257,18 +269,29 @@ public final class CraftRunner {
                 throw new ScriptEngine.InsufficientMaterialException("制作「"+preset.displayName()+"」材料不足（确定提交仍为红色），已安全退出且未消耗物品");
             }
 
-            // 4B-2: Check all a/b fractions in the "材料:" strip above 确定提交 (catches partial 2-material deficits like 1/1 + 0/2!)
+            // 4B-2: Check all a/b fractions in the widened 3-slot "材料:" strip above 确定提交
+            // Upscale 2x when small so tiny red 0/2 / 0/1 / 2/3 numerators are read accurately by OCR!
             Rect strip=new Rect(
-                Math.max(0,submitRect.centerX()-Math.round(230*scale)),
-                Math.max(0,submitRect.top-Math.round(430*scale)),
-                Math.min(frame.getWidth(),submitRect.centerX()+Math.round(230*scale)),
-                Math.max(Math.min(frame.getHeight(),submitRect.top-Math.round(250*scale)),Math.max(0,submitRect.top-Math.round(430*scale))+20)
+                Math.max(0,submitRect.centerX()-Math.round(265*scale)),
+                Math.max(0,submitRect.top-Math.round(440*scale)),
+                Math.min(frame.getWidth(),submitRect.centerX()+Math.round(285*scale)),
+                Math.max(Math.min(frame.getHeight(),submitRect.top-Math.round(240*scale)),Math.max(0,submitRect.top-Math.round(440*scale))+20)
             );
             if(strip.width()>=40&&strip.height()>=30){
                 stripCrop=FrameOps.crop(frame,strip);
-                String unfilled=ScriptEngine.findUnfilledMaterial(host.ocr().lines(stripCrop));
-                if(unfilled!=null){
-                    throw new ScriptEngine.InsufficientMaterialException("制作「"+preset.displayName()+"」材料未齐（检测到 "+unfilled+"，可能果实已锁定或数量不足），已取消提交并安全暂停");
+                Bitmap ocrStrip=stripCrop;
+                Bitmap upscaled=null;
+                try{
+                    if(stripCrop.getHeight()<260){
+                        upscaled=Bitmap.createScaledBitmap(stripCrop,stripCrop.getWidth()*2,stripCrop.getHeight()*2,true);
+                        ocrStrip=upscaled;
+                    }
+                    String unfilled=ScriptEngine.findUnfilledMaterial(host.ocr().lines(ocrStrip));
+                    if(unfilled!=null){
+                        throw new ScriptEngine.InsufficientMaterialException("制作「"+preset.displayName()+"」材料未齐（检测到 "+unfilled+"，可能果实已锁定或数量不足），已取消提交并安全暂停");
+                    }
+                }finally{
+                    if(upscaled!=null&&!upscaled.isRecycled())upscaled.recycle();
                 }
             }
         }finally{
@@ -278,7 +301,7 @@ public final class CraftRunner {
         }
     }
 
-    private void verifyConfirmModal(AutomationHost host,Rect confirmRect,CraftPreset preset,long token) throws Exception {
+    private void verifyConfirmModal(AutomationHost host,Rect confirmRect,CraftPreset preset,String discoveredTitle,long token) throws Exception {
         Bitmap frame=host.capture(token);
         Bitmap btnCrop=null,modalCrop=null;
         try{
@@ -303,15 +326,16 @@ public final class CraftRunner {
                 if(ScriptEngine.containsAny(modalLines,0.45,"出售","卖出","确认出售")){
                     throw new ScriptEngine.SafetyAbortException("弹窗检测到出售相关字样，已强制中止！");
                 }
-                boolean validModal=ScriptEngine.containsAny(modalLines,0.52,"制作物品","放弃制作","确定消耗",preset.name);
+                String expectedModalName=(discoveredTitle!=null&&!discoveredTitle.trim().isEmpty())?discoveredTitle.trim():preset.effectiveKeyword();
+                boolean validModal=ScriptEngine.containsAny(modalLines,0.52,"制作物品","放弃制作","确定消耗",expectedModalName,preset.effectiveKeyword());
                 if(!validModal){
                     throw new ScriptEngine.SafetyAbortException("弹窗内容未确认为「制作物品」界面，已安全中止避免误点");
                 }
-                // Extra cross-check: if the modal displays a tool name with conflicting tier/category vs preset.name, abort!
+                // Extra cross-check: if the modal displays a tool name with conflicting tier/category/kind vs expected target, abort!
                 for(PpOcr.Line line:modalLines){
                     if(line==null||line.value==null||line.value.confidence<0.55)continue;
                     String txt=line.value.text;
-                    if((txt.contains("灌溉器")||txt.contains("喷枪")||txt.contains("魔杖"))&&ScriptEngine.hasConflictingToken(txt,preset.name)){
+                    if((txt.contains("灌溉器")||txt.contains("喷枪")||txt.contains("魔杖"))&&ScriptEngine.hasConflictingToken(txt,expectedModalName)){
                         throw new ScriptEngine.SafetyAbortException("确认弹窗显示目标「"+txt+"」与设定「"+preset.displayName()+"」不一致，已安全中止避免误做");
                     }
                 }

@@ -83,7 +83,7 @@ public final class MainActivity extends ThemeActivity {
         GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff205f49,0xff34795c});gradient.setCornerRadius(dp(22));hero.setBackground(gradient);
         text(hero,"自动化模块中心",13,0xffcbe4d3,false);status=text(hero,"准备就绪",22,0xffffffff,true);status.setMinLines(2);status.setMaxLines(4);
         summary=text(hero,"",13,0xffd9eddf,false);LinearLayout actions=row(hero);rowButton(actions,"开始运行",false,this::start);Button stop=rowButton(actions,"停止",false,()->{if(MonitorService.instance!=null)MonitorService.instance.stopMonitor("已停止");});stop.setTextColor(AppTheme.RED);
-        LinearLayout craftCard=AppTheme.card(body,"扩展模块 · 自动加工工坊","独立加工管理界面：支持全部 21 种常驻灌溉器一键选做与 6 重防误点校验，可与大果监测并行协同。");
+        LinearLayout craftCard=AppTheme.card(body,"扩展模块 · 自动加工工坊","独立加工管理界面：支持 21 种灌溉器、活动喷枪（自选原料）及雷击/流星魔杖与 6 重防误点校验，可与大果监测并行协同。");
         overviewCraftToggle=toggle(craftCard,"启用自动加工模块",new CraftSettings(this).enabled());
         overviewCraftToggle.setOnCheckedChangeListener((v,on)->{if(syncing)return;new CraftSettings(this).setEnabled(on);if(MonitorService.instance!=null&&MonitorService.instance.isMonitoring())MonitorService.instance.stopMonitor("模块开关已更改，请重新开始");updateStatus();});
         overviewCraftInfo=text(craftCard,"",13,AppTheme.MUTED,false);
