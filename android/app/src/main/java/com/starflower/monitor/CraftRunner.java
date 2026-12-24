@@ -178,15 +178,17 @@ public final class CraftRunner {
 
         ScriptEngine.tapStep(host,putAllRect,"自动工具(制作) · ⑥ 点击一键放入",preset.stepDelayMs+200,token,pkg);
 
-        // Gate 4B: Verify BOTH submit button turned yellow AND every material slot in "材料:" strip is filled (no a<b)!
+        // Gate 4B: Dynamically locate 确定提交 (handles 2-row/3-row tray expansion on 2~3 material recipes!),
+        // verify it turned yellow AND every material slot in "材料:" strip is filled (no a<b)!
+        Rect liveSubmitRect;
         try{
-            verifyMaterialsComplete(host,submitRect,preset,token);
+            liveSubmitRect=verifyMaterialsComplete(host,submitRect,preset,token);
         }catch(ScriptEngine.InsufficientMaterialException missing){
             safeExitSubmitScreen(host,regions,token,pkg);
             throw missing;
         }
 
-        ScriptEngine.tapStep(host,submitRect,"自动工具(制作) · ⑦ 点击确定提交",preset.stepDelayMs+400,token,pkg);
+        ScriptEngine.tapStep(host,liveSubmitRect,"自动工具(制作) · ⑦ 点击确定提交",preset.stepDelayMs+400,token,pkg);
 
         // Gate 5: Verify the 「制作物品」 confirmation modal actually appeared (never blindly click confirm!)
         Rect confirmRect=regions.get(CraftStep.CONFIRM.key);
@@ -251,31 +253,49 @@ public final class CraftRunner {
         }
     }
 
-    private void verifyMaterialsComplete(AutomationHost host,Rect submitRect,CraftPreset preset,long token) throws Exception {
+    private Rect verifyMaterialsComplete(AutomationHost host,Rect submitRect,CraftPreset preset,long token) throws Exception {
         Bitmap frame=host.capture(token);
-        Bitmap btnCrop=null,stripCrop=null;
+        Bitmap colCrop=null,btnCrop=null,stripCrop=null;
         try{
             float scale=uiScale(frame.getWidth(),frame.getHeight());
-            // 4B-1: Check red vs yellow on 确定提交 button
-            int pad=Math.max(Math.round(36*scale),Math.max(submitRect.width(),submitRect.height()));
+            // Dynamically track 确定提交 vertically: 2~3 material recipes (e.g. 活动喷枪 / 魔杖) can wrap the
+            // item tray to 2+ rows and push 确定提交 downward by 120~260px relative to the 1-row calibrated box!
+            Rect liveSubmit=new Rect(submitRect);
+            Rect col=new Rect(
+                Math.max(0,submitRect.centerX()-Math.round(260*scale)),
+                Math.max(0,submitRect.top-Math.round(120*scale)),
+                Math.min(frame.getWidth(),submitRect.centerX()+Math.round(260*scale)),
+                Math.min(frame.getHeight(),submitRect.bottom+Math.round(420*scale))
+            );
+            if(col.width()>=80&&col.height()>=60){
+                colCrop=FrameOps.crop(frame,col);
+                PpOcr.Line subHit=ScriptEngine.bestMatch(host.ocr().lines(colCrop),"确定提交",0.50);
+                if(subHit!=null){
+                    liveSubmit=new Rect(col.left+subHit.left,col.top+subHit.top,col.left+subHit.right,col.top+subHit.bottom);
+                }
+            }
+
+            // 4B-1: Check red vs yellow on the live 确定提交 button
+            int pad=Math.max(Math.round(36*scale),Math.max(liveSubmit.width(),liveSubmit.height()));
             Rect sample=new Rect(
-                Math.max(0,submitRect.centerX()-pad),
-                Math.max(0,submitRect.centerY()-pad/2),
-                Math.min(frame.getWidth(),submitRect.centerX()+pad),
-                Math.min(frame.getHeight(),submitRect.centerY()+pad/2)
+                Math.max(0,liveSubmit.centerX()-pad),
+                Math.max(0,liveSubmit.centerY()-pad/2),
+                Math.min(frame.getWidth(),liveSubmit.centerX()+pad),
+                Math.min(frame.getHeight(),liveSubmit.centerY()+pad/2)
             );
             btnCrop=FrameOps.crop(frame,sample);
             if(!ScriptEngine.submitButtonReady(FrameOps.pixels(btnCrop))){
                 throw new ScriptEngine.InsufficientMaterialException("制作「"+preset.displayName()+"」材料不足（确定提交仍为红色），已安全退出且未消耗物品");
             }
 
-            // 4B-2: Check all a/b fractions in the widened 3-slot "材料:" strip above 确定提交
+            // 4B-2: Check all a/b fractions in the widened 3-slot "材料:" strip (anchored to top of card)
             // Upscale 2x when small so tiny red 0/2 / 0/1 / 2/3 numerators are read accurately by OCR!
+            int anchorTop=Math.min(submitRect.top,liveSubmit.top);
             Rect strip=new Rect(
                 Math.max(0,submitRect.centerX()-Math.round(265*scale)),
-                Math.max(0,submitRect.top-Math.round(440*scale)),
+                Math.max(0,anchorTop-Math.round(480*scale)),
                 Math.min(frame.getWidth(),submitRect.centerX()+Math.round(285*scale)),
-                Math.max(Math.min(frame.getHeight(),submitRect.top-Math.round(240*scale)),Math.max(0,submitRect.top-Math.round(440*scale))+20)
+                Math.max(Math.min(frame.getHeight(),anchorTop-Math.round(215*scale)),Math.max(0,anchorTop-Math.round(480*scale))+20)
             );
             if(strip.width()>=40&&strip.height()>=30){
                 stripCrop=FrameOps.crop(frame,strip);
@@ -294,7 +314,9 @@ public final class CraftRunner {
                     if(upscaled!=null&&!upscaled.isRecycled())upscaled.recycle();
                 }
             }
+            return liveSubmit;
         }finally{
+            if(colCrop!=null&&!colCrop.isRecycled())colCrop.recycle();
             if(btnCrop!=null&&!btnCrop.isRecycled())btnCrop.recycle();
             if(stripCrop!=null&&!stripCrop.isRecycled())stripCrop.recycle();
             if(frame!=null&&!frame.isRecycled())frame.recycle();
