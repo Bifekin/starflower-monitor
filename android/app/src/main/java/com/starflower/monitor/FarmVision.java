@@ -344,7 +344,10 @@ public final class FarmVision {
         return avg>=218&&avg<=248;
     }
 
-    /** True if the tile interior contains fruit artwork / label rather than empty frosted panel background. */
+    /**
+     * True if the tile interior contains real fruit card artwork + bottom rarity ribbon
+     * rather than empty frosted panel background (even if a neon-green pet skill toast floats across empty slots).
+     */
     public static boolean isTileOccupied(int[] pixels,int w,int h,int left,int top,int right,int bottom){
         int tw=right-left,th=bottom-top;
         if(tw<24||th<24)return false;
@@ -356,11 +359,28 @@ public final class FarmVision {
         for(int y=y0;y<=y1;y+=3){
             int rowOff=y*w;
             for(int x=x0;x<=x1;x+=3){
-                if(!isPanelBackgroundPixel(pixels[rowOff+x]))nonBg++;
+                int c=pixels[rowOff+x];
+                if(isPetToastPixel(c))continue;
+                if(!isPanelBackgroundPixel(c))nonBg++;
                 total++;
             }
         }
-        return total>0&&nonBg/(double)total>=0.35;
+        if(total==0||nonBg/(double)total<0.35)return false;
+        // Every real fruit card in 植株管理 has a continuous bottom colored rarity bar across the tile width
+        // (whereas floating pet toasts over empty slots leave the bottom card bar frosted background).
+        int barY0=Math.max(top,bottom-Math.max(8,Math.round(th*0.09f)));
+        int barY1=Math.min(h-1,bottom-2);
+        int barHit=0,barTotal=0;
+        for(int y=barY0;y<=barY1;y+=2){
+            int rowOff=y*w;
+            for(int x=x0;x<=x1;x+=3){
+                int c=pixels[rowOff+x];
+                if(isPetToastPixel(c))continue;
+                if(!isPanelBackgroundPixel(c))barHit++;
+                barTotal++;
+            }
+        }
+        return barTotal>0&&barHit/(double)barTotal>=0.52;
     }
 
     /** Compute the bottom label crop box [l,t,r,b] inside a fruit tile for OCR (covers XX% or XXX.X公斤). */

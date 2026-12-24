@@ -6,8 +6,8 @@ android {
         applicationId 'com.miraclefarm.toolbox'
         minSdk 30
         targetSdk 35
-        versionCode 54
-        versionName '0.15.1-vivopad'
+        versionCode 55
+        versionName '0.15.2-vivopad'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }

@@ -167,11 +167,13 @@ public final class FruitMonitorRunner {
                             int batchBaseIdx=fruitIdx;
                             for(FarmVision.TileSlot tile:row.occupiedTiles){
                                 host.checkActive(token,pkg);
-                                batchBaseIdx++;
                                 FruitWatchRule.FruitReading reading=readSingleFruit(
-                                    host,frame,scan,listRect,attrRect,matchedRule,cardIndex,batchBaseIdx,tile,
+                                    host,frame,scan,listRect,attrRect,matchedRule,cardIndex,batchBaseIdx+1,tile,
                                     expectedW,expectedH,alertMatureToo,token,pkg);
-                                if(reading!=null)rowBatch.add(reading);
+                                if(reading!=null){
+                                    batchBaseIdx++;
+                                    rowBatch.add(reading);
+                                }
                             }
                             // Secondary safety guard against periodic identical-icon scroll overlap:
                             // if the very first row right after a sub-scroll matches the exact weight/maturity sequence
@@ -290,9 +292,9 @@ public final class FruitMonitorRunner {
         try{
             label=host.ocr().tileLabel(currentScan.pixels,currentScan.w,currentScan.h,tile);
         }catch(Exception unread){
-            return new FruitWatchRule.FruitReading(
-                rule.id,rule.name,rule.cardType,cardIndex,fruitIndex,
-                Double.NaN,Double.NaN,Double.NaN,rule.thresholdKg,false,observedAt);
+            // Ignore phantom non-card artifacts (e.g. pet skill toast drifting over empty trailing columns);
+            // real fruit cards in 植株管理 always show either XX% or XXX.X公斤 at their bottom edge.
+            return null;
         }
 
         double percent=label.percent;
