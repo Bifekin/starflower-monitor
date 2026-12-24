@@ -184,19 +184,19 @@ public final class MainActivity extends ThemeActivity {
             fruitSettings.setAlertMatureToo(on);
         });
 
+        AppTheme.label(ctrl,"巡检间隔（秒）");
         LinearLayout intervalRow=row(ctrl);
-        AppTheme.label(intervalRow,"巡检间隔（秒）");
         v2IntervalEdit=new EditText(this);
         v2IntervalEdit.setSingleLine(true);
         v2IntervalEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
         v2IntervalEdit.setText(String.valueOf(fruitSettings.scanIntervalSec()));
         AppTheme.editor(v2IntervalEdit);
         LinearLayout.LayoutParams intLp=new LinearLayout.LayoutParams(0,dp(44),1);
-        intLp.leftMargin=dp(8);intLp.rightMargin=dp(8);
+        intLp.rightMargin=dp(8);
         intervalRow.addView(v2IntervalEdit,intLp);
         Button saveInt=AppTheme.button(this,"保存",false);
         saveInt.setOnClickListener(v->saveV2Interval(true));
-        intervalRow.addView(saveInt,new LinearLayout.LayoutParams(dp(72),dp(42)));
+        intervalRow.addView(saveInt,new LinearLayout.LayoutParams(dp(84),dp(44)));
 
         v2LastSummary=text(ctrl,"",12,AppTheme.MUTED,false);
         LinearLayout v2Actions=row(ctrl);

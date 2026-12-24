@@ -464,40 +464,48 @@ public final class FarmVision {
         return false;
     }
 
+    public static int measureVerticalScrollShift(int[] before,int[] after,int w,int h){
+        return measureVerticalScrollShift(before,after,w,h,Math.round(h*0.86f));
+    }
+
     /**
      * Measure exact upward scroll displacement (in pixels) between two consecutive captures of list_panel.
      * After scrolling UP (revealing lower content), pixel at before[y + shift] moves to after[y].
-     * Returns 0 if unchanged (reached bottom), or shiftY > 0.
-     * Masks out vivid neon-green pet skill toast banners so floating toasts never skew displacement.
+     * Uses dense horizontal sampling (dx~5px) to distinguish per-fruit digits & mutation badges on identical-icon grids,
+     * plus mild overlap regularization to prevent periodic row-pitch aliasing.
      */
-    public static int measureVerticalScrollShift(int[] before,int[] after,int w,int h){
+    public static int measureVerticalScrollShift(int[] before,int[] after,int w,int h,int maxShiftCap){
         if(before==null||after==null||before.length<w*h||after.length<w*h||w<60||h<80)return 0;
 
-        // Avoid left edge where pet skill toasts occasionally intrude; focus on right 78% of list panel.
-        int x0=Math.round(w*0.20f),x1=Math.round(w*0.96f);
-        int dx=Math.max(4,(x1-x0)/48);
+        // Avoid left edge where pet skill toasts occasionally intrude; focus on right 82% of list panel.
+        int x0=Math.round(w*0.16f),x1=Math.round(w*0.96f);
+        int dx=Math.max(3,(x1-x0)/140);
         int dy=2;
-        int yStart=Math.round(h*0.04f),yEnd=Math.round(h*0.96f);
+        int yStart=Math.round(h*0.03f),yEnd=Math.round(h*0.97f);
 
         // Quick zero-shift check
         double mad0=shiftMad(before,after,w,x0,x1,dx,yStart,yEnd,dy,0);
         if(mad0<4.0)return 0;
 
-        int maxShift=Math.min(Math.round(h*0.86f),(yEnd-yStart)-Math.max(40,Math.round(h*0.14f)));
+        int geomLimit=(yEnd-yStart)-Math.max(60,Math.round(h*0.16f));
+        int maxShift=Math.min(Math.min(Math.round(h*0.86f),maxShiftCap),geomLimit);
         if(maxShift<=12)return 0;
 
-        // Coarse search (step 6 px)
+        // Coarse search (step 6 px) with mild overlap regularization favoring larger overlap on periodic ties
         int bestS=0;
+        double bestScore=mad0;
         double bestMad=mad0;
         for(int s=6;s<=maxShift;s+=6){
             double mad=shiftMad(before,after,w,x0,x1,dx,yStart,yEnd,dy,s);
-            if(mad<bestMad){bestMad=mad;bestS=s;}
+            double score=mad+2.2*(s/(double)h);
+            if(score<bestScore){bestScore=score;bestMad=mad;bestS=s;}
         }
         // Fine search around bestS (±8 px, step 1 px)
         int fineLo=Math.max(0,bestS-8),fineHi=Math.min(maxShift,bestS+8);
         for(int s=fineLo;s<=fineHi;s++){
             double mad=shiftMad(before,after,w,x0,x1,dx,yStart,yEnd,dy,s);
-            if(mad<bestMad){bestMad=mad;bestS=s;}
+            double score=mad+2.2*(s/(double)h);
+            if(score<bestScore){bestScore=score;bestMad=mad;bestS=s;}
         }
         // Reject spurious shift if correlation is poor (e.g. completely different screen)
         if(bestMad>22.0&&bestMad>mad0*0.65)return 0;
