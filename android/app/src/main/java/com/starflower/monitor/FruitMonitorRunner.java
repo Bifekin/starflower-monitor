@@ -134,22 +134,20 @@ public final class FruitMonitorRunner {
                     FarmVision.HeaderRow nextMatch=null;
                     FruitWatchRule matchedRule=null;
                     for(FarmVision.HeaderRow h:scan.headers){
-                        if(h.centerY<=processedUntilY+14)continue;
                         FruitWatchRule r=findMatchingRule(h.name,enabledRules,singleDone);
-                        if(r!=null){
-                            nextMatch=h;matchedRule=r;
-                            break;
-                        }
-                        // Non-watched header above next match: advance processedUntilY only if no match before it
+                        if(r==null)continue;
+                        // Fixed single-fruit species appear once in the list and are tracked via singleDone:
+                        // never let watermark drift from repeating unwatched rows (e.g. 4x 星光羽翼树) skip them!
+                        boolean isUnscannedSingle=r.isSingleFruit()&&!autoUpgradedMulti.contains(r.id)&&!singleDone.contains(r.id);
+                        if(!isUnscannedSingle&&h.centerY<=processedUntilY+14)continue;
+                        nextMatch=h;matchedRule=r;
+                        break;
                     }
                     if(nextMatch==null){
-                        if(!scan.headers.isEmpty()){
-                            processedUntilY=Math.max(processedUntilY,scan.headers.get(scan.headers.size()-1).centerY);
-                        }
                         break;
                     }
 
-                    processedUntilY=nextMatch.centerY;
+                    processedUntilY=Math.max(processedUntilY,nextMatch.centerY);
                     boolean effectiveMulti=matchedRule.isMultiFruit()||autoUpgradedMulti.contains(matchedRule.id);
                     int cardIndex=effectiveMulti
                         ?multiCardCounts.merge(matchedRule.id,1,Integer::sum)
