@@ -38,9 +38,7 @@ public final class CraftRunner {
         String pkg=cfg.game();
         verifyResolution(host,cfg,token,pkg);
 
-        if(fruitCoexisting){
-            exitPlantManagementIfOpen(host,token,pkg);
-        }
+        exitPlantManagementIfOpen(host,token,pkg);
 
         boolean didCollect=false;
         if(CraftSettings.PHASE_COLLECT.equals(cfg.phase())){
@@ -515,9 +513,9 @@ public final class CraftRunner {
         if(!fruitCoexisting)return;
         Rect exit=regions.get(CraftStep.EXIT_SHOP.key);
         if(exit!=null){
-            ScriptEngine.tapStep(host,exit,"自动工具 · 关闭商店，准备切回大果监测",preset.stepDelayMs,token,pkg);
+            ScriptEngine.tapStep(host,exit,"自动工具 · 关闭商店，准备切回大果监测",preset.stepDelayMs+400,token,pkg);
         }else{
-            ScriptEngine.tapStep(host,regions.get(CraftStep.RESET.key),"自动工具 · 点击回家复位，准备切回大果监测",preset.stepDelayMs+200,token,pkg);
+            ScriptEngine.tapStep(host,regions.get(CraftStep.RESET.key),"自动工具 · 点击回家复位，准备切回大果监测",preset.stepDelayMs+800,token,pkg);
         }
     }
 }
