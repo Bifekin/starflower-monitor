@@ -502,30 +502,122 @@ public final class FruitMonitorRunner {
             if(verifyOnPlantManagement(host.ocr(),frame,regions.get(FruitStep.LIST_AREA.key))){
                 Bitmap out=frame;frame=null;return out;
             }
-            // If we are on the 门牌 page and MANAGE_ENTRY is calibrated, verify "植株管理" text before entering!
-            Rect entry=regions.get(FruitStep.MANAGE_ENTRY.key);
-            if(entry!=null){
-                Rect checkRect=expandClamped(entry,180,70,frame.getWidth(),frame.getHeight());
-                Bitmap crop=FrameOps.crop(frame,checkRect);
-                boolean hasEntry;
-                try{
-                    hasEntry=FarmVision.isPlantManagementPage(host.ocr().lines(crop));
-                }finally{crop.recycle();}
-                if(hasEntry){
-                    host.status("大果监测 · 在门牌页检测到「植株管理」，正在进入…");
-                    host.tap(entry,token,pkg);
-                    host.sleep(900,token,pkg);
-                    frame.recycle();frame=null;
-                    frame=captureChecked(host,expectedW,expectedH,token,pkg);
-                    if(verifyOnPlantManagement(host.ocr(),frame,regions.get(FruitStep.LIST_AREA.key))){
-                        Bitmap out=frame;frame=null;return out;
-                    }
+            // Step 2: Already on 门牌 page? Locate 「植株管理」 via full right-panel OCR (or calibrated entry) and enter.
+            Rect manageEntry=findMenpaiManageEntry(host.ocr(),frame,regions.get(FruitStep.MANAGE_ENTRY.key));
+            if(manageEntry!=null){
+                host.status("大果监测 · 在门牌页检测到「植株管理」，正在进入…");
+                host.tap(manageEntry,token,pkg);
+                host.sleep(1000,token,pkg);
+                frame.recycle();frame=null;
+                frame=captureChecked(host,expectedW,expectedH,token,pkg);
+                if(verifyOnPlantManagement(host.ocr(),frame,regions.get(FruitStep.LIST_AREA.key))){
+                    Bitmap out=frame;frame=null;return out;
                 }
             }
-            throw new ManagementWatch.Unavailable("当前不在「植株管理」界面，请先打开门牌 → 植株管理");
+            // Step 3: Standing in the farm (e.g. right after CraftRunner finished & returned via 回家, or fresh start)?
+            // Automatically walk from deterministic 回家 launchpad -> wooden 门牌 -> open 「植株管理」!
+            if(!isBlockedOverlayPage(host.ocr(),frame)){
+                frame.recycle();frame=null;
+                Bitmap entered=tryEnterManagementFromFarm(host,regions,expectedW,expectedH,token,pkg);
+                if(entered!=null)return entered;
+            }
+            throw new ManagementWatch.Unavailable("当前不在「植株管理」界面，请先回到奇迹农场或打开门牌 → 植株管理");
         }finally{
             if(frame!=null&&!frame.isRecycled())frame.recycle();
         }
+    }
+
+    /** Detect 「植株管理」 entry card on the 门牌 right panel (never clips text even if MANAGE_ENTRY is off-center). */
+    private Rect findMenpaiManageEntry(OcrEngine ocr,Bitmap frame,Rect fallbackEntry) throws Exception {
+        int w=frame.getWidth(),h=frame.getHeight();
+        int left=Math.round(w*0.55f),top=Math.round(h*0.08f),right=Math.round(w*0.99f),bottom=Math.round(h*0.90f);
+        Rect panel=new Rect(left,top,right,bottom);
+        Bitmap crop=FrameOps.crop(frame,panel);
+        try{
+            List<PpOcr.Line> lines=ocr.lines(crop);
+            PpOcr.Line hit=ScriptEngine.bestMatch(lines,"植株管理",0.50);
+            if(hit!=null){
+                // Tap centered on the 「植株管理」 text inside the blue entry card
+                return new Rect(left+hit.left,top+hit.top,left+hit.right,top+hit.bottom);
+            }
+            boolean onMenpai=ScriptEngine.containsAny(lines,0.50,"门牌","奇迹之书","农场记录");
+            if(onMenpai&&fallbackEntry!=null)return new Rect(fallbackEntry);
+        }finally{
+            crop.recycle();
+        }
+        return null;
+    }
+
+    /** Guard against auto-walking if an unrelated modal/warehouse/craft submit page is currently open. */
+    private boolean isBlockedOverlayPage(OcrEngine ocr,Bitmap frame){
+        try{
+            Rect topLeft=new Rect(0,0,Math.round(frame.getWidth()*0.36f),Math.round(frame.getHeight()*0.15f));
+            Bitmap crop=FrameOps.crop(frame,topLeft);
+            try{
+                List<PpOcr.Line> lines=ocr.lines(crop);
+                return ScriptEngine.containsAny(lines,0.52,"仓库","提交物品","制作台","出售","商店");
+            }finally{crop.recycle();}
+        }catch(Exception ignored){
+            return false;
+        }
+    }
+
+    /**
+     * Closed-loop Farm -> 门牌 -> 植株管理 entry for hands-free dual-module TaskQueue handoff:
+     *  ① Tap 回家复位 (deterministic launchpad spawn facing forward)
+     *  ② Hold virtual joystick forward-right (~1s) right up to the wooden 门牌
+     *  ③ Tap magnifying-glass interact button -> OCR-verify 「植株管理」 on 门牌 -> enter!
+     */
+    private Bitmap tryEnterManagementFromFarm(
+        AutomationHost host,Map<String,Rect> fruitRegions,
+        int expectedW,int expectedH,long token,String pkg
+    ) throws Exception {
+        CraftSettings craftCfg=new CraftSettings(context);
+        Map<String,Rect> craftRegs=(craftCfg.width()==expectedW&&craftCfg.height()==expectedH)?craftCfg.regions():Collections.emptyMap();
+        Rect resetRect=craftRegs.get(CraftStep.RESET.key);
+        if(resetRect==null){
+            int rx=Math.round(expectedW*0.955f),ry=Math.round(expectedH*0.918f);
+            resetRect=new Rect(rx-28,ry-28,rx+28,ry+28);
+        }
+        Rect interactRect=craftRegs.get(CraftStep.EJECT.key);
+        if(interactRect==null){
+            int ix=Math.round(expectedW*0.763f),iy=Math.round(expectedH*0.682f);
+            interactRect=new Rect(ix-30,iy-30,ix+30,iy+30);
+        }
+        float joyX1=expectedW*0.175f,joyY1=expectedH*0.766f;
+        float joyX2=expectedW*0.232f,joyY2=expectedH*0.706f;
+
+        for(int attempt=0;attempt<2;attempt++){
+            host.status("大果监测 · 正在从农场自动前往门牌（第"+(attempt+1)+"/2次）…");
+            host.tap(resetRect,token,pkg);
+            host.sleep(950,token,pkg);
+            // Walk forward-right toward wooden 门牌 (860ms ramp + 140ms endpoint hold = deterministic arrival)
+            host.swipe(joyX1,joyY1,joyX2,joyY2,860,token,pkg);
+            host.sleep(500,token,pkg);
+            host.tap(interactRect,token,pkg);
+            host.sleep(1050,token,pkg);
+
+            Bitmap frame=captureChecked(host,expectedW,expectedH,token,pkg);
+            try{
+                if(verifyOnPlantManagement(host.ocr(),frame,fruitRegions.get(FruitStep.LIST_AREA.key))){
+                    Bitmap out=frame;frame=null;return out;
+                }
+                Rect manageEntry=findMenpaiManageEntry(host.ocr(),frame,fruitRegions.get(FruitStep.MANAGE_ENTRY.key));
+                if(manageEntry!=null){
+                    host.status("大果监测 · 已打开门牌，正在进入「植株管理」…");
+                    host.tap(manageEntry,token,pkg);
+                    host.sleep(1050,token,pkg);
+                    frame.recycle();frame=null;
+                    frame=captureChecked(host,expectedW,expectedH,token,pkg);
+                    if(verifyOnPlantManagement(host.ocr(),frame,fruitRegions.get(FruitStep.LIST_AREA.key))){
+                        Bitmap out=frame;frame=null;return out;
+                    }
+                }
+            }finally{
+                if(frame!=null&&!frame.isRecycled())frame.recycle();
+            }
+        }
+        return null;
     }
 
     private boolean verifyOnPlantManagement(OcrEngine ocr,Bitmap frame,Rect listRect) throws Exception {
