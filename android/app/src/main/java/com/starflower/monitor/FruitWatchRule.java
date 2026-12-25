@@ -5,9 +5,10 @@ import org.json.*;
 
 /**
  * Watch rule & scan result DTOs for the dynamic Large Fruit Monitor module.
- * Explicitly models the game's two plant card display rules in 植株管理:
- *  - CARD_MULTI  (多果植株): each individual plant occupies ONE separate card header.
- *  - CARD_SINGLE (单果植株): all fruits of all plants of the same species fold under ONE card header.
+ * Explicitly models the game's plant card display rules in 植株管理:
+ *  - CARD_MULTI  (多果 / 可变果数植株): EVERY individual plant occupies ONE separate card header
+ *                (includes fixed multi-fruit like 星球花/珍宝糖 AND variable-count like 西瓜 which may yield 3, 2, 1, or 0 fruits per plant — still 1 card per plant even when only 1 fruit!).
+ *  - CARD_SINGLE (固定单果植株): ONLY inherently fixed single-fruit species (like 皇后菠萝/蜜露甜瓜/星梦伞/向日葵) fold all plants' fruits into ONE shared card header.
  */
 public final class FruitWatchRule {
     public static final String CARD_MULTI="multi";
@@ -33,7 +34,7 @@ public final class FruitWatchRule {
     public boolean isMultiFruit(){return CARD_MULTI.equals(cardType);}
 
     public String cardRuleLabel(){
-        return isSingleFruit()?"单果 · 同类折叠":"多果 · 每株一卡";
+        return isSingleFruit()?"固定单果 · 共用一卡":"多果/可变 · 每株一卡";
     }
 
     public FruitWatchRule withEnabled(boolean value){
@@ -59,10 +60,11 @@ public final class FruitWatchRule {
         );
     }
 
-    /** Built-in Miracle Farm plant templates pre-tagged with exact single/multi-fruit card rules. */
+    /** Built-in Miracle Farm plant templates pre-tagged with exact card display rules. */
     public static final List<FruitWatchRule> COMMON_TEMPLATES=Collections.unmodifiableList(Arrays.asList(
         new FruitWatchRule("tpl_starflower","星球花",CARD_MULTI,100,true),
         new FruitWatchRule("tpl_treasure_candy","珍宝糖",CARD_MULTI,100,true),
+        new FruitWatchRule("tpl_watermelon","西瓜",CARD_MULTI,100,false),
         new FruitWatchRule("tpl_starlight_jelly","星光水母",CARD_MULTI,100,false),
         new FruitWatchRule("tpl_starlight_wing","星光羽翼树",CARD_MULTI,100,false),
         new FruitWatchRule("tpl_pegasus_pavilion","星梦飞马亭",CARD_MULTI,100,false),
@@ -125,6 +127,17 @@ public final class FruitWatchRule {
 
         public boolean isGrowing(){return Double.isFinite(maturityPercent)&&maturityPercent>=0&&maturityPercent<100;}
         public boolean isMature(){return Double.isFinite(maturityPercent)&&maturityPercent>=100;}
+
+        public FruitReading withCardType(String newCardType){
+            return new FruitReading(ruleId,plantName,newCardType,cardIndex,fruitIndex,maturityPercent,currentKg,estimatedFinalKg,thresholdKg,alerted,observedAt);
+        }
+
+        public static int distinctCardCount(List<FruitReading> list){
+            if(list==null||list.isEmpty())return 0;
+            Set<Integer> cards=new HashSet<>();
+            for(FruitReading r:list)cards.add(r.cardIndex);
+            return cards.size();
+        }
 
         public String slotLabel(){
             if(CARD_MULTI.equals(cardType)){
