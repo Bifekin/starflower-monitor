@@ -60,6 +60,7 @@ public final class FruitMonitorRunner {
         List<FruitWatchRule.FruitReading> readings=new ArrayList<>();
         Map<String,Integer> multiCardCounts=new HashMap<>();
         Set<String> singleDone=new HashSet<>();
+        Set<String> autoUpgradedMulti=new HashSet<>();
         int growingCount=0,matureCount=0,alertCount=0;
         boolean alertMatureToo=cfg.alertMatureToo();
 
@@ -111,12 +112,14 @@ public final class FruitMonitorRunner {
                     }
 
                     processedUntilY=nextMatch.centerY;
-                    int cardIndex=matchedRule.isSingleFruit()
-                        ?1
-                        :multiCardCounts.merge(matchedRule.id,1,Integer::sum);
-                    String cardLabel=matchedRule.isSingleFruit()
-                        ?matchedRule.name+"（单果折叠）"
-                        :matchedRule.name+" #"+cardIndex;
+                    boolean effectiveMulti=matchedRule.isMultiFruit()||autoUpgradedMulti.contains(matchedRule.id);
+                    int cardIndex=effectiveMulti
+                        ?multiCardCounts.merge(matchedRule.id,1,Integer::sum)
+                        :1;
+                    if(!effectiveMulti)multiCardCounts.put(matchedRule.id,1);
+                    String cardLabel=effectiveMulti
+                        ?(matchedRule.name+" #"+cardIndex)
+                        :(matchedRule.name+"（固定单果共用卡）");
                     host.status("大果监测 · 扫描 "+cardLabel+"…");
 
                     boolean wasExpanded=nextMatch.isExpanded();
@@ -140,17 +143,21 @@ public final class FruitMonitorRunner {
                         }
                     }
 
-                    // Inner loop: read ALL fruit rows belonging to this header (handles >4 fruits across multiple rows
-                    // for single-fruit collapsed groups AND headers near bottom whose first row opened off-screen).
+                    // Inner loop: read ALL fruit rows belonging to this header:
+                    //  - Fixed single-fruit collapsed cards: 4-col multi-row grid (e.g. 1..20+ fruits)
+                    //  - Multi-fruit / variable-count cards (e.g. 西瓜 with 3, 2, 1, 0, or >4 fruits): 1 independent card per plant!
                     int groupWatermarkY=headerBotLocal;
                     int fruitIdx=0;
+                    int lastRowTileCount=0;
                     boolean scrolledInsideGroup=false;
                     boolean justSubScrolled=false;
                     List<FruitWatchRule.FruitReading> lastRowReadings=Collections.emptyList();
-                    int maxGroupScrolls=matchedRule.isSingleFruit()?14:2;
+                    FarmVision.HeaderRow seenNextHeader=null;
+                    int maxGroupScrolls=effectiveMulti?4:14;
 
                     for(int gScroll=0;gScroll<=maxGroupScrolls;gScroll++){
                         FarmVision.HeaderRow nextHeader=findFirstHeaderBelow(scan.headers,headerTopLocal+Math.max(24,Math.round(listRect.width()*0.055f)));
+                        seenNextHeader=nextHeader;
                         int bandTop=Math.max(0,groupWatermarkY-6);
                         int bandBot=nextHeader!=null?Math.max(bandTop,nextHeader.top-4):listRect.height();
 
@@ -168,7 +175,9 @@ public final class FruitMonitorRunner {
                             for(FarmVision.TileSlot tile:row.occupiedTiles){
                                 host.checkActive(token,pkg);
                                 FruitWatchRule.FruitReading reading=readSingleFruit(
-                                    host,frame,scan,listRect,attrRect,matchedRule,cardIndex,batchBaseIdx+1,tile,
+                                    host,frame,scan,listRect,attrRect,matchedRule,
+                                    effectiveMulti?FruitWatchRule.CARD_MULTI:FruitWatchRule.CARD_SINGLE,
+                                    cardIndex,batchBaseIdx+1,tile,
                                     expectedW,expectedH,alertMatureToo,token,pkg);
                                 if(reading!=null){
                                     batchBaseIdx++;
@@ -191,14 +200,16 @@ public final class FruitMonitorRunner {
                                 else if(rd.isMature())matureCount++;
                                 if(rd.alerted)alertCount++;
                             }
-                            if(!rowBatch.isEmpty())lastRowReadings=rowBatch;
+                            if(!rowBatch.isEmpty()){
+                                lastRowReadings=rowBatch;
+                                lastRowTileCount=rowBatch.size();
+                            }
                             groupWatermarkY=Math.max(groupWatermarkY,row.bottom);
                         }
 
-                        // Stop inner scroll once next plant header is cleanly visible below this group!
-                        if(nextHeader!=null)break;
-                        // For multi-fruit plant, once we read at least one complete row with no bottom-clipped row, done!
-                        if(matchedRule.isMultiFruit()&&fruitIdx>0&&!sawBottomClipped)break;
+                        if(!shouldContinueGroupScroll(effectiveMulti,nextHeader!=null,fruitIdx,sawBottomClipped,lastRowTileCount)){
+                            break;
+                        }
                         if(gScroll>=maxGroupScrolls)break;
 
                         // Swipe UP inside listRect to reveal remaining rows of this group
@@ -222,13 +233,29 @@ public final class FruitMonitorRunner {
                         processedUntilY=Math.max(-1,processedUntilY-shift);
                     }
 
-                    if(matchedRule.isSingleFruit()){
-                        singleDone.add(matchedRule.id);
+                    // Auto-safeguard for variable-count multi-fruit species (e.g. 西瓜):
+                    // If user tagged a rule as 固定单果, yet we detect another header of the EXACT same plant name
+                    // immediately below (in 植株管理, only multi/variable species ever have >1 card of the same species!),
+                    // automatically upgrade it to per-plant multi-card mode so no sibling plants are ever missed!
+                    if(!effectiveMulti){
+                        boolean hasSiblingCard=seenNextHeader!=null&&FarmVision.plantNameMatches(seenNextHeader.name,matchedRule.name);
+                        if(hasSiblingCard){
+                            autoUpgradedMulti.add(matchedRule.id);
+                            for(int ri=0;ri<readings.size();ri++){
+                                FruitWatchRule.FruitReading prevRd=readings.get(ri);
+                                if(matchedRule.id.equals(prevRd.ruleId)&&FruitWatchRule.CARD_SINGLE.equals(prevRd.cardType)){
+                                    readings.set(ri,prevRd.withCardType(FruitWatchRule.CARD_MULTI));
+                                }
+                            }
+                            host.status("大果监测 · 检测到多张同名「"+matchedRule.name+"」株卡，自动按每株一卡继续扫描");
+                        }else{
+                            singleDone.add(matchedRule.id);
+                        }
                     }
 
                     // Tidy collapse: if header started collapsed and is still on screen (didn't scroll off during huge group),
                     // collapse it back so the remaining list stays compact!
-                    boolean allSingleComplete=allRulesAreSingle(enabledRules)&&singleDone.size()>=enabledRules.size();
+                    boolean allSingleComplete=allRulesAreSingle(enabledRules,autoUpgradedMulti)&&singleDone.size()>=enabledRules.size();
                     if(!wasExpanded&&!scrolledInsideGroup&&!allSingleComplete){
                         FarmVision.HeaderRow toCollapse=locateHeaderNear(scan.headers,matchedRule.name,headerCyLocal,listRect.height());
                         if(toCollapse!=null&&toCollapse.isExpanded()){
@@ -246,9 +273,9 @@ public final class FruitMonitorRunner {
                     if(allSingleComplete)break;
                 }
 
-                // Early exit if every enabled rule is single-fruit and all have been scanned!
-                if(allRulesAreSingle(enabledRules)&&singleDone.size()>=enabledRules.size())break;
-                if(inPlaceFastPath)break;
+                // Early exit if every enabled rule is genuinely fixed single-fruit and all have been scanned!
+                if(allRulesAreSingle(enabledRules,autoUpgradedMulti)&&singleDone.size()>=enabledRules.size())break;
+                if(inPlaceFastPath&&autoUpgradedMulti.isEmpty())break;
 
                 // Scroll outer list down to next page
                 int[] beforePixels=scan.pixels;
@@ -283,7 +310,7 @@ public final class FruitMonitorRunner {
 
     private FruitWatchRule.FruitReading readSingleFruit(
         AutomationHost host,Bitmap currentFrame,FrameScan currentScan,
-        Rect listRect,Rect attrRect,FruitWatchRule rule,int cardIndex,int fruitIndex,
+        Rect listRect,Rect attrRect,FruitWatchRule rule,String effectiveCardType,int cardIndex,int fruitIndex,
         FarmVision.TileSlot tile,int expectedW,int expectedH,boolean alertMatureToo,
         long token,String pkg
     ) throws Exception {
@@ -357,7 +384,7 @@ public final class FruitMonitorRunner {
         }
 
         FruitWatchRule.FruitReading reading=new FruitWatchRule.FruitReading(
-            rule.id,rule.name,rule.cardType,cardIndex,fruitIndex,
+            rule.id,rule.name,effectiveCardType,cardIndex,fruitIndex,
             percent,currentKg,estKg,rule.thresholdKg,shouldAlert,observedAt);
 
         if(shouldAlert){
@@ -367,7 +394,7 @@ public final class FruitMonitorRunner {
             host.notifyUser(title,body);
             Journal.append(context,new JSONObject()
                 .put("module","fruit_v2").put("event","large_fruit_alert")
-                .put("plant",rule.name).put("card_type",rule.cardType)
+                .put("plant",rule.name).put("card_type",effectiveCardType)
                 .put("card_index",cardIndex).put("fruit_index",fruitIndex)
                 .put("maturity_percent",percent).put("weight_kg",currentKg)
                 .put("linear_est_kg",estKg).put("threshold_kg",rule.thresholdKg));
@@ -545,6 +572,20 @@ public final class FruitMonitorRunner {
         return null;
     }
 
+    /**
+     * Decide whether the inner group-scroll loop should scroll further down inside an expanded card.
+     *  - Always stops when next plant header is already visible below.
+     *  - For multi-fruit / variable-count plants (e.g. 西瓜 with 1, 2, 3, 4, or >4 fruits per card):
+     *    stops immediately if we read at least 1 row, no row was bottom-clipped, AND the last row had <4 tiles
+     *    (a partial row of 1~3 tiles cannot have another row below it; a full 4-tile row scrolls once if nextHeader isn't visible yet).
+     *  - For fixed single-fruit collapsed cards: scrolls until nextHeader appears or scroll bottom is reached.
+     */
+    static boolean shouldContinueGroupScroll(boolean effectiveMulti,boolean nextHeaderVisible,int fruitIdx,boolean sawBottomClipped,int lastRowTileCount){
+        if(nextHeaderVisible)return false;
+        if(effectiveMulti&&fruitIdx>0&&!sawBottomClipped&&lastRowTileCount<4)return false;
+        return true;
+    }
+
     /** True if two multi-fruit rows have identical weight/maturity readings (periodic scroll-boundary overlap guard). */
     static boolean isDuplicateBoundaryRow(List<FruitWatchRule.FruitReading> prev,List<FruitWatchRule.FruitReading> curr){
         if(prev==null||curr==null||prev.size()<2||prev.size()!=curr.size())return false;
@@ -558,8 +599,10 @@ public final class FruitMonitorRunner {
         return true;
     }
 
-    private static boolean allRulesAreSingle(List<FruitWatchRule> rules){
-        for(FruitWatchRule r:rules)if(r.isMultiFruit())return false;
+    private static boolean allRulesAreSingle(List<FruitWatchRule> rules,Set<String> autoUpgradedMulti){
+        for(FruitWatchRule r:rules){
+            if(r.isMultiFruit()||autoUpgradedMulti.contains(r.id))return false;
+        }
         return !rules.isEmpty();
     }
 

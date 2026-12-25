@@ -168,7 +168,9 @@ public final class LiveLog {
             return;
         }
         List<FruitWatchRule.FruitReading> list=fruitV2.readingsForRule(active.id);
-        capacity.setText(active.cardRuleLabel()+" · 阈值 "+String.format(Locale.CHINA,"%.0f",active.thresholdKg)+"kg · 共 "+list.size()+" 颗");
+        int cards=FruitWatchRule.FruitReading.distinctCardCount(list);
+        String countPart=(active.isMultiFruit()||cards>1)?("共 "+cards+" 株 "+list.size()+" 颗"):("共 "+list.size()+" 颗");
+        capacity.setText(active.cardRuleLabel()+" · "+countPart+" · ≥"+String.format(Locale.CHINA,"%.0f",active.thresholdKg)+"kg");
         StringBuilder rSig=new StringBuilder(active.id).append(':').append(fruitV2.lastScanAt()).append(':').append(list.size());
         if(rSig.toString().equals(lastRowsSig))return;
         lastRowsSig=rSig.toString();

@@ -128,7 +128,7 @@ public final class MainActivity extends ThemeActivity {
         stop.setTextColor(AppTheme.RED);
 
         // Card 1: Upgraded Dynamic Large Fruit Monitor
-        LinearLayout readings=AppTheme.card(body,"主模块 · 大果监测（植株管理）","线性成长估重 = 当前重量 ÷ 成熟度%。自动识别「多果每株一卡」与「单果同类折叠」卡片，只读监测不采摘。");
+        LinearLayout readings=AppTheme.card(body,"主模块 · 大果监测（植株管理）","线性成长估重 = 当前重量 ÷ 成熟度%。自动识别「多果/可变果数每株一卡」与「固定单果共用一卡折叠」，只读不采摘。");
         overviewFruitToggle=toggle(readings,"启用大果监测模块",fruitSettings.enabled());
         overviewFruitToggle.setOnCheckedChangeListener((v,on)->{
             if(syncing)return;
@@ -203,8 +203,8 @@ public final class MainActivity extends ThemeActivity {
         rowButton(v2Actions,"试扫一次农场（3秒）",true,this::launchFruitTestScan);
         rowButton(v2Actions,"悬浮标定界面（3秒）",false,()->launchFruitCalibration(null));
 
-        // Card 2: Watchlist with Multi-Fruit vs Single-Fruit Card Rules
-        LinearLayout rulesCard=AppTheme.card(body,"监测植株列表（区分多果 / 单果规则）","• 多果植株（星球花、珍宝糖、星光水母等）：每株独立占一张卡片，自动遍历全农场第1~N株。\n• 单果植株（蜜露甜瓜、星梦伞、皇后菠萝、向日葵等）：同类所有果实折叠在一张卡片下，自动跨多行读取全部果实。");
+        // Card 2: Watchlist with Multi-Fruit (fixed & variable count) vs Fixed Single-Fruit Card Rules
+        LinearLayout rulesCard=AppTheme.card(body,"监测植株列表（区分每株一卡 / 固定单果）","• 多果/可变果数植株（星球花、珍宝糖、西瓜等）：无论每株当下结 3、2、1 还是 0 个果，每株都独立占一张卡片，自动逐株遍历。\n• 固定单果植株（蜜露甜瓜、星梦伞、皇后菠萝、向日葵等）：只有天生固定单果品种才会同类共用一张卡片折叠（自动跨多行读取全部果实；若误选也会自动识别多卡兜底）。");
         v2RuleList=AppTheme.column(this);
         rulesCard.addView(v2RuleList,new LinearLayout.LayoutParams(-1,-2));
         button(rulesCard,"＋ 添加监测植株",true,()->openRuleDialog(null));
@@ -328,7 +328,7 @@ public final class MainActivity extends ThemeActivity {
             top.setGravity(Gravity.CENTER_VERTICAL);
             card.addView(top,new LinearLayout.LayoutParams(-1,-2));
 
-            TextView badge=AppTheme.text(this,r.isSingleFruit()?"单果折叠":"多果单卡",10,
+            TextView badge=AppTheme.text(this,r.isSingleFruit()?"固定单果":"每株一卡",10,
                 r.isSingleFruit()?AppTheme.readingColor(0xff1565c0):AppTheme.GREEN,true);
             badge.setPadding(dp(6),dp(3),dp(6),dp(3));
             badge.setBackground(AppTheme.shape(this,AppTheme.WHITE,r.isSingleFruit()?0xff93c5fd:AppTheme.LINE,6));
@@ -445,8 +445,8 @@ public final class MainActivity extends ThemeActivity {
         form.addView(nameEdit,new LinearLayout.LayoutParams(-1,dp(46)));
         AppTheme.label(form,"卡片展示规则");
         Spinner typePicker=AppTheme.picker(form,Arrays.asList(
-            "多果植株 · 每株独立占一张卡片",
-            "单果植株 · 同类全部折叠在一张卡片下"
+            "多果 / 可变果数 · 每株独立一卡（如星球花、西瓜等，即便单株仅1果）",
+            "固定单果 · 同类共用一张卡片折叠（仅限固定单果品种）"
         ));
         typePicker.setSelection(existing!=null&&existing.isSingleFruit()?1:0);
         if(chipHolder!=null){
@@ -553,6 +553,12 @@ public final class MainActivity extends ThemeActivity {
             addReadingRow(rule.name+"（"+rule.cardRuleLabel()+" · 阈值 "+String.format(Locale.CHINA,"%.0f",rule.thresholdKg)+"kg）：尚未扫描，点下方「试扫一次」或在游戏内点浮条开始。",AppTheme.MUTED,false);
             return;
         }
+        int cards=FruitWatchRule.FruitReading.distinctCardCount(list);
+        boolean showMultiCards=rule.isMultiFruit()||cards>1;
+        String countMeta=showMultiCards
+            ?("共 "+cards+" 株 · "+list.size()+" 颗（每株独立卡片）")
+            :("固定单果折叠 · 共 "+list.size()+" 颗");
+        addReadingRow(countMeta+" · 阈值 ≥ "+String.format(Locale.CHINA,"%.0f",rule.thresholdKg)+"kg",AppTheme.MUTED,false);
         for(FruitWatchRule.FruitReading rd:list){
             int color=rd.aboveThreshold?AppTheme.RED:(rd.isGrowing()?AppTheme.GREEN:AppTheme.INK);
             addReadingRow(rd.detailLine(),color,rd.aboveThreshold);
