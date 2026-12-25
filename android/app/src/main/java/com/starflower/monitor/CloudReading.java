@@ -21,8 +21,19 @@ public final class CloudReading {
         return new CloudReading(p==100?"mature":"growing",p,w,e);
     }
     public static String serverUrl(String value){
-        try{URI uri=new URI(value.trim());if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||uri.getQuery()!=null||uri.getFragment()!=null||!(uri.getPath().isEmpty()||uri.getPath().equals("/")))throw new Exception();
-            if(uri.getPort()!=-1&&(uri.getPort()<1||uri.getPort()>65535))throw new Exception();return new URI("https",null,uri.getHost(),uri.getPort(),null,null,null).toASCIIString();
-        }catch(Exception invalid){throw new IllegalArgumentException("请填写 HTTPS 服务器根地址，例如 https://服务器IP");}
+        try{
+            String raw=value==null?"":value.trim();
+            if(raw.isEmpty())throw new Exception();
+            // Convenience: if user omits scheme (e.g. "192.168.5.10:8080"), default to http:// for LAN/IP:port or https:// otherwise
+            if(!raw.contains("://")){
+                boolean hasPort=raw.contains(":");
+                raw=(hasPort?"http://":"https://")+raw;
+            }
+            URI uri=new URI(raw);
+            String scheme=uri.getScheme()==null?"":uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+            if(!("https".equals(scheme)||"http".equals(scheme))||uri.getHost()==null||uri.getUserInfo()!=null||uri.getQuery()!=null||uri.getFragment()!=null||!(uri.getPath().isEmpty()||uri.getPath().equals("/")))throw new Exception();
+            if(uri.getPort()!=-1&&(uri.getPort()<1||uri.getPort()>65535))throw new Exception();
+            return new URI(scheme,null,uri.getHost(),uri.getPort(),null,null,null).toASCIIString();
+        }catch(Exception invalid){throw new IllegalArgumentException("请填写服务器地址，例如 http://192.168.5.10:8080 或 https://你的域名");}
     }
 }

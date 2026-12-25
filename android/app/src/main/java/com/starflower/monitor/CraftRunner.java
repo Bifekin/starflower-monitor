@@ -38,12 +38,19 @@ public final class CraftRunner {
         String pkg=cfg.game();
         verifyResolution(host,cfg,token,pkg);
 
+        if(fruitCoexisting){
+            exitPlantManagementIfOpen(host,token,pkg);
+        }
+
         boolean didCollect=false;
         if(CraftSettings.PHASE_COLLECT.equals(cfg.phase())){
             runCollectPhase(host,cfg,preset,regions,token,pkg);
             didCollect=true;
             int done=cfg.completedRounds()+1;
             cfg.saveRuntimeState(CraftSettings.PHASE_CRAFT,0,done);
+            CloudSync.craftAlert(context,"craft_done",preset.displayName(),
+                "已领取 · "+preset.displayName(),
+                "第 "+done+" 轮「"+preset.displayName()+"」已领取"+(preset.repeatCount>0&&done>=preset.repeatCount?"（全部完成）":"，准备续做下一轮"));
             Journal.append(context,new JSONObject()
                 .put("module","craft").put("event","collect").put("tool",preset.displayName()).put("round",done));
             if(preset.repeatCount>0&&done>=preset.repeatCount){
@@ -52,6 +59,7 @@ public final class CraftRunner {
                 cfg.setEnabled(false);
                 host.status("自动工具 · "+msg);
                 host.notifyUser("自动加工已完成",msg);
+                CloudSync.notifyUpdated(context);
                 leaveShopIfNeeded(host,regions,preset,fruitCoexisting,token,pkg);
                 return new Outcome(true,fruitCoexisting,0);
             }
@@ -66,6 +74,7 @@ public final class CraftRunner {
         String msg="已开始制作「"+preset.displayName()+"」，预计 "+clock+" 领取（等 "+actualMinutes+" 分钟）";
         cfg.setStatus(msg);
         host.status("自动工具 · "+msg);
+        CloudSync.notifyUpdated(context);
         Journal.append(context,new JSONObject()
             .put("module","craft").put("event","craft_started")
             .put("tool",preset.displayName()).put("duration_min",actualMinutes).put("next_collect_at",due));
@@ -103,6 +112,36 @@ public final class CraftRunner {
                 throw new IllegalArgumentException("当前屏幕尺寸与脚本标定不一致（标定 "+cfg.width()+"×"+cfg.height()+"，当前 "+frame.getWidth()+"×"+frame.getHeight()+"），请切回原方向或重新标定");
             }
         }finally{frame.recycle();}
+    }
+
+    /**
+     * Cleanly exit 植株管理 -> 门牌 -> 农场主界面 before running Craft Shop navigation
+     * when 大果监测 and 自动加工 share the ordered Task Queue.
+     */
+    private void exitPlantManagementIfOpen(AutomationHost host,long token,String pkg) throws Exception {
+        Rect backBtn=new FruitMonitorSettings(context).regions().get(FruitStep.MANAGE_EXIT.key);
+        for(int step=0;step<2;step++){
+            Bitmap frame=host.capture(token);
+            boolean onMgmt=false,onSign=false;
+            try{
+                Rect titleRect=new Rect(0,0,Math.round(frame.getWidth()*0.40f),Math.round(frame.getHeight()*0.14f));
+                Bitmap crop=FrameOps.crop(frame,titleRect);
+                try{
+                    List<PpOcr.Line> lines=host.ocr().lines(crop);
+                    onMgmt=ScriptEngine.containsAny(lines,0.55,"植株管理");
+                    onSign=ScriptEngine.containsAny(lines,0.55,"门牌");
+                }finally{crop.recycle();}
+                if(!onMgmt&&!onSign)return;
+                Rect tapRect=backBtn!=null?backBtn:new Rect(
+                    Math.round(frame.getWidth()*0.025f),Math.round(frame.getHeight()*0.038f),
+                    Math.round(frame.getWidth()*0.055f),Math.round(frame.getHeight()*0.080f));
+                host.status("任务队列 · 离开"+(onMgmt?"「植株管理」":"「门牌」")+"，切往加工商店…");
+                host.tap(tapRect,token,pkg);
+                host.sleep(850,token,pkg);
+            }finally{
+                if(!frame.isRecycled())frame.recycle();
+            }
+        }
     }
 
     /** Gate 1: Reset -> Quick Eject -> Verify "加工商店" visible -> Launch to Craft Shop. Retries once against wind. */

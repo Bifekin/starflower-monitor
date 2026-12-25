@@ -17,8 +17,13 @@ final class HistoryConfig {
         edit.putString("history_scope",scope).putString(key,scope);
     }
     boolean current(){HistoryConfig n=new HistoryConfig(context);return viewer==n.viewer&&scope.equals(n.scope)&&revision==n.revision;}
-    boolean ready(){return !url.isEmpty()&&(viewer?new ViewerSettings(context).ready():prefs(context,false).contains("token_cipher"));}
+    boolean ready(){return !url.isEmpty()&&(viewer?new ViewerSettings(context).ready():new CloudSettings(context).hasKey());}
     boolean captureEnabled(){return !viewer&&new CloudSettings(context).enabled();}
-    String code()throws Exception{return viewer?new ViewerSettings(context).code():CloudSecret.load(context);}
+    String code()throws Exception{
+        if(viewer)return new ViewerSettings(context).code();
+        String k=new CloudSettings(context).syncKey();
+        if(k.isEmpty())throw new IllegalArgumentException("请先填写同步口令");
+        return k;
+    }
     static synchronized String device(Context c){SharedPreferences p=prefs(c,false);String id=p.getString("device_id","");if(id.isEmpty()){id=UUID.randomUUID().toString();if(!p.edit().putString("device_id",id).commit())throw new IllegalStateException("采摘设备编号未保存");}return id;}
 }
