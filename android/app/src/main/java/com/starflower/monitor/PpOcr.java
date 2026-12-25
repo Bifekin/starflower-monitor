@@ -19,12 +19,20 @@ public final class PpOcr implements AutoCloseable {
     private final String recInput,detInput;
     private final List<String> chars=new ArrayList<>();
     public PpOcr(String detection,String recognition) throws Exception {
+        this(detection,recognition,true);
+    }
+    public PpOcr(String detection,String recognition,boolean ecoMode) throws Exception {
         OrtSession recognitionSession=null,detectionSession=null;
         try {
             try(OrtSession.SessionOptions options=new OrtSession.SessionOptions()) {
-                int threads=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()/2));
+                int threads=PowerPolicy.ocrThreads(Runtime.getRuntime().availableProcessors(),ecoMode);
                 options.setIntraOpNumThreads(threads);options.setInterOpNumThreads(1);
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+                // Disable thread-pool busy-wait spinning to eliminate idle CPU power drain on battery!
+                try{
+                    options.addConfigEntry("session.intra_op.allow_spinning","0");
+                    options.addConfigEntry("session.inter_op.allow_spinning","0");
+                }catch(Exception ignored){}
                 recognitionSession=env.createSession(recognition,options);detectionSession=env.createSession(detection,options);
             }
             rec=recognitionSession;det=detectionSession;

@@ -45,7 +45,7 @@ public final class MainActivity extends ThemeActivity {
     private String lastOverviewRuleSig="",lastOverviewReadingSig="",lastQueueSig="";
 
     // Tab 1 (大果) views
-    private Switch v2EnabledSwitch,v2AlertMatureSwitch;
+    private Switch v2EnabledSwitch,v2AlertMatureSwitch,v2EcoSwitch,v2DimSwitch;
     private EditText v2IntervalEdit;
     private TextView v2LastSummary,v2CalHeader,v2CalStatus,legacyToggleHeader;
     private LinearLayout v2RuleList,v2CalBody,v2StepList,legacyBody;
@@ -266,7 +266,7 @@ public final class MainActivity extends ThemeActivity {
         v2AlertMatureSwitch=toggle(ctrl,"成熟大果也弹窗提醒（默认仅提醒生长中）",fruitSettings.alertMatureToo());
         v2AlertMatureSwitch.setOnCheckedChangeListener((v,on)->{if(!syncing)fruitSettings.setAlertMatureToo(on);});
 
-        AppTheme.label(ctrl,"巡检间隔（秒）");
+        AppTheme.label(ctrl,"巡检间隔（秒 · 推荐 2~5 分钟更省电）");
         LinearLayout intervalRow=row(ctrl);
         v2IntervalEdit=new EditText(this);v2IntervalEdit.setSingleLine(true);v2IntervalEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
         v2IntervalEdit.setText(String.valueOf(fruitSettings.scanIntervalSec()));AppTheme.editor(v2IntervalEdit);
@@ -274,6 +274,29 @@ public final class MainActivity extends ThemeActivity {
         intervalRow.addView(v2IntervalEdit,intLp);
         Button saveInt=AppTheme.button(this,"保存",false);saveInt.setOnClickListener(v->saveV2Interval(true));
         intervalRow.addView(saveInt,new LinearLayout.LayoutParams(dp(78),dp(42)));
+
+        // Quick battery-friendly scan interval presets
+        LinearLayout presetRow=row(ctrl);
+        int[] presetSecs={60,120,300,600};
+        String[] presetLabels={"60秒","2分钟","5分省电","10分钟"};
+        for(int i=0;i<presetSecs.length;i++){
+            final int sec=presetSecs[i];
+            Button pb=AppTheme.button(this,presetLabels[i],false);
+            pb.setTextSize(11);pb.setMinimumHeight(dp(32));pb.setPadding(dp(4),0,dp(4),0);
+            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(0,dp(32),1);
+            plp.setMargins(dp(2),dp(6),dp(2),dp(2));
+            presetRow.addView(pb,plp);
+            pb.setOnClickListener(v->{
+                v2IntervalEdit.setText(String.valueOf(sec));
+                fruitSettings.setScanIntervalSec(sec);
+                notice("巡检间隔已设为 "+sec+" 秒");
+            });
+        }
+
+        v2EcoSwitch=toggle(ctrl,"挂机省电模式（低线程 + 间隙释模 + 全熟降频）",PowerPolicy.ecoMode(this));
+        v2EcoSwitch.setOnCheckedChangeListener((v,on)->{if(!syncing){PowerPolicy.setEcoMode(this,on);notice(on?"已开启省电模式（推荐挂机开启）":"已关闭省电模式");}});
+        v2DimSwitch=toggle(ctrl,"挂机自动最低亮度省电（停止即恢复原亮度）",PowerPolicy.dimScreen(this));
+        v2DimSwitch.setOnCheckedChangeListener((v,on)->{if(!syncing){PowerPolicy.setDimScreen(this,on);notice(on?"挂机切回游戏时将自动调至最低亮度":"已关闭挂机自动暗屏");}});
 
         v2LastSummary=text(ctrl,"",12,AppTheme.MUTED,false);
         LinearLayout v2Actions=row(ctrl);
@@ -775,6 +798,8 @@ public final class MainActivity extends ThemeActivity {
             syncing=true;
             if(v2EnabledSwitch!=null)v2EnabledSwitch.setChecked(fruitSettings.enabled());
             if(v2AlertMatureSwitch!=null)v2AlertMatureSwitch.setChecked(fruitSettings.alertMatureToo());
+            if(v2EcoSwitch!=null)v2EcoSwitch.setChecked(PowerPolicy.ecoMode(this));
+            if(v2DimSwitch!=null)v2DimSwitch.setChecked(PowerPolicy.dimScreen(this));
             syncing=false;
             if(v2LastSummary!=null)v2LastSummary.setText("最近："+fruitSettings.lastSummary());
             if(v2CalStatus!=null){v2CalStatus.setText(fruitSettings.calibrationSummary());v2CalStatus.setTextColor(fruitSettings.ready()?AppTheme.GREEN:AppTheme.RED);}

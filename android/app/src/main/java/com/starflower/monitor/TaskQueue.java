@@ -122,8 +122,8 @@ public final class TaskQueue {
         if(fruitEnabled){
             return new Decision(ModuleSchedule.Action.WAIT,effectiveFruitDue,effectiveFruitSubject);
         }
-        // Craft-only: wake up at most every 30s to refresh countdown & sync heartbeat
-        return new Decision(ModuleSchedule.Action.WAIT,nowElapsed+Math.min(craftRemain,30_000L),craftSubject);
+        // Craft-only: wake up at most every 2 min (low-power) or right at due time
+        return new Decision(ModuleSchedule.Action.WAIT,nowElapsed+Math.min(craftRemain,PowerPolicy.CRAFT_IDLE_WAKE_CAP_MS),craftSubject);
     }
 
     /** Build ordered human-readable queue preview for UI & Phone Viewer. */

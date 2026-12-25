@@ -43,7 +43,7 @@ public final class FruitMonitorSettings {
     public boolean enabled(){return !DeviceRole.viewer(context)&&p.getBoolean("enabled",false);}
     public void setEnabled(boolean value){p.edit().putBoolean("enabled",value).apply();}
 
-    public int scanIntervalSec(){return Math.max(10,Math.min(3600,p.getInt("scan_interval_sec",60)));}
+    public int scanIntervalSec(){return Math.max(10,Math.min(3600,p.getInt("scan_interval_sec",120)));}
     public void setScanIntervalSec(int sec){p.edit().putInt("scan_interval_sec",Math.max(10,Math.min(3600,sec))).apply();}
 
     public boolean alertMatureToo(){return p.getBoolean("alert_mature_too",false);}

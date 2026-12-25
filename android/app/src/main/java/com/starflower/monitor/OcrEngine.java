@@ -12,11 +12,12 @@ public final class OcrEngine implements AutoCloseable {
         this.ocr=open(c);
     }
     private static PpOcr open(Context c) throws Exception {
+        boolean eco=PowerPolicy.ecoMode(c);
         try {
-            return new PpOcr(asset(c,"det.onnx",false).getPath(),asset(c,"rec.onnx",false).getPath());
+            return new PpOcr(asset(c,"det.onnx",false).getPath(),asset(c,"rec.onnx",false).getPath(),eco);
         }catch(Exception first){
             // Self-heal if cached model files were truncated or corrupted.
-            try{return new PpOcr(asset(c,"det.onnx",true).getPath(),asset(c,"rec.onnx",true).getPath());}
+            try{return new PpOcr(asset(c,"det.onnx",true).getPath(),asset(c,"rec.onnx",true).getPath(),eco);}
             catch(Exception ignored){throw first;}
         }
     }

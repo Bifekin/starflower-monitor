@@ -22,26 +22,44 @@ public final class FruitMonitorRunner {
         public final int growingCount;
         public final int matureCount;
         public final int alertCount;
+        public final boolean skippedUnchanged;
         public final String summary;
 
         public ScanResult(List<FruitWatchRule.FruitReading> readings,int growingCount,int matureCount,int alertCount,String summary){
+            this(readings,growingCount,matureCount,alertCount,false,summary);
+        }
+
+        public ScanResult(List<FruitWatchRule.FruitReading> readings,int growingCount,int matureCount,int alertCount,boolean skippedUnchanged,String summary){
             this.readings=Collections.unmodifiableList(readings);
             this.growingCount=growingCount;
             this.matureCount=matureCount;
             this.alertCount=alertCount;
+            this.skippedUnchanged=skippedUnchanged;
             this.summary=summary;
         }
+
+        public boolean allMature(){return growingCount==0&&matureCount>0;}
     }
 
     private final Context context;
     /** Dedup tracker per fruit slot key ("ruleId:cardIdx:fruitIdx") -> last observed maturity% while alerted. */
     private final Map<String,Double> alertedMaturity=new HashMap<>();
+    /** Lightweight pixel cache for zero-OCR unchanged-frame skipping on single-screen monitoring. */
+    private int[] lastInPlacePixels;
+    private int lastInPlaceW,lastInPlaceH;
+    private String lastInPlaceSig="";
+    private ScanResult lastInPlaceResult;
 
     public FruitMonitorRunner(Context context){
         this.context=context.getApplicationContext();
     }
 
-    public void resetAlerts(){alertedMaturity.clear();}
+    public void resetAlerts(){
+        alertedMaturity.clear();
+        lastInPlacePixels=null;
+        lastInPlaceSig="";
+        lastInPlaceResult=null;
+    }
 
     public ScanResult runScan(AutomationHost host,long token,boolean oneShotTest) throws Exception {
         FruitMonitorSettings cfg=new FruitMonitorSettings(context);
@@ -63,13 +81,33 @@ public final class FruitMonitorRunner {
         Set<String> autoUpgradedMulti=new HashSet<>();
         int growingCount=0,matureCount=0,alertCount=0;
         boolean alertMatureToo=cfg.alertMatureToo();
+        boolean ecoMode=PowerPolicy.ecoMode(context);
+        boolean inPlaceFastPath=false;
+        int[] initialListPx=null;
+        String singleRuleSig=(enabledRules.size()==1&&enabledRules.get(0).isSingleFruit())
+            ?(enabledRules.get(0).id+"|"+enabledRules.get(0).name+"|"+enabledRules.get(0).thresholdKg):"";
 
         try{
+            // Eco zero-OCR fast-skip: if monitoring 1 single-fruit species in place and list_panel pixels haven't changed
+            // (ignoring neon-green pet toasts), skip ALL ONNX neural-net inference to save battery!
+            if(!oneShotTest&&ecoMode&&!singleRuleSig.isEmpty()
+                &&singleRuleSig.equals(lastInPlaceSig)&&lastInPlacePixels!=null&&lastInPlaceResult!=null
+                &&lastInPlaceW==listRect.width()&&lastInPlaceH==listRect.height()){
+                initialListPx=cropPixels(frame,listRect);
+                double mad=PowerPolicy.listDiffIgnoringToasts(lastInPlacePixels,initialListPx,lastInPlaceW,lastInPlaceH);
+                if(mad<PowerPolicy.UNCHANGED_FRAME_MAD){
+                    host.status("大果监测 · 画面无变化，省电跳过 OCR（沿用 "+lastInPlaceResult.readings.size()+" 颗读数）");
+                    return new ScanResult(
+                        lastInPlaceResult.readings,lastInPlaceResult.growingCount,
+                        lastInPlaceResult.matureCount,0,true,lastInPlaceResult.summary);
+                }
+            }
+
             // Check fast-path: if monitoring ONLY 1 single-fruit species and its header is already visible on screen,
             // scan it directly in place without unnecessary top-scroll!
-            boolean inPlaceFastPath=false;
-            if(enabledRules.size()==1&&enabledRules.get(0).isSingleFruit()){
+            if(!singleRuleSig.isEmpty()){
                 FrameScan init=scanListFrame(host.ocr(),frame,listRect);
+                initialListPx=init.pixels;
                 for(FarmVision.HeaderRow h:init.headers){
                     if(FarmVision.plantNameMatches(h.name,enabledRules.get(0).name)){
                         inPlaceFastPath=true;
@@ -306,7 +344,19 @@ public final class FruitMonitorRunner {
             .put("alerts",alertCount)
             .put("summary",summary));
         host.status("大果监测 · "+summary);
-        return new ScanResult(readings,growingCount,matureCount,alertCount,summary);
+        ScanResult finalResult=new ScanResult(readings,growingCount,matureCount,alertCount,false,summary);
+        if(inPlaceFastPath&&!singleRuleSig.isEmpty()&&initialListPx!=null&&growingCount==0&&matureCount>0){
+            lastInPlacePixels=initialListPx;
+            lastInPlaceW=listRect.width();
+            lastInPlaceH=listRect.height();
+            lastInPlaceSig=singleRuleSig;
+            lastInPlaceResult=finalResult;
+        }else{
+            lastInPlacePixels=null;
+            lastInPlaceSig="";
+            lastInPlaceResult=null;
+        }
+        return finalResult;
     }
 
     private FruitWatchRule.FruitReading readSingleFruit(
