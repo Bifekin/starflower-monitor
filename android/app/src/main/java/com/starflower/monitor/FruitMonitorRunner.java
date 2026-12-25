@@ -296,6 +296,7 @@ public final class FruitMonitorRunner {
         long now=System.currentTimeMillis();
         String summary=buildSummary(readings,growingCount,matureCount,alertCount,oneShotTest);
         cfg.saveScanResults(readings,now,summary);
+        CloudSync.notifyUpdated(context);
         Journal.append(context,new JSONObject()
             .put("module","fruit_v2")
             .put("event",oneShotTest?"test_scan":"scan")
@@ -392,6 +393,7 @@ public final class FruitMonitorRunner {
             String body=String.format(Locale.CHINA,"当前 %.1fkg / %.0f%% → 线性估重 %.2fkg（阈值 %.1fkg）",
                 currentKg,percent,estKg,rule.thresholdKg);
             host.notifyUser(title,body);
+            CloudSync.largeFruitV2(context,rule,reading.slotLabel(),currentKg,percent,estKg);
             Journal.append(context,new JSONObject()
                 .put("module","fruit_v2").put("event","large_fruit_alert")
                 .put("plant",rule.name).put("card_type",effectiveCardType)

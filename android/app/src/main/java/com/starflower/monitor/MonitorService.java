@@ -115,6 +115,28 @@ public final class MonitorService extends AccessibilityService {
     private FruitMonitorRunner fruitRunner;
     private volatile boolean craftRunning=false,dynamicFruitRunning=false,screenOff=false;
     private long craftRetryAfterElapsed=0,dynamicFruitNextElapsed=0;
+    private volatile TaskQueue.TaskType lastCompletedTask=TaskQueue.TaskType.NONE;
+    private volatile TaskQueue.TaskType urgentTask=TaskQueue.TaskType.NONE;
+
+    public long fruitRemainingMs(){
+        if(!running||!dynamicFruitRunning)return 0;
+        return Math.max(0,dynamicFruitNextElapsed-SystemClock.elapsedRealtime());
+    }
+    public long craftRemainingMs(){
+        if(!running||!craftRunning)return 0;
+        CraftSettings cfg=new CraftSettings(this);
+        return Math.max(0,cfg.nextDueAt()-System.currentTimeMillis());
+    }
+    public void enqueueUrgent(TaskQueue.TaskType task){
+        if(!running||task==null||task==TaskQueue.TaskType.NONE)return;
+        urgentTask=task;
+        String label=task==TaskQueue.TaskType.CRAFT?"自动加工":"大果监测";
+        TaskQueue.setCurrentTask(this,"已插队："+label+"（即将执行）");
+        status("任务队列 · 已插队「"+label+"」，马上执行");
+        CloudSync.notifyUpdated(this);
+        main.removeCallbacks(tick);
+        main.post(tick);
+    }
     private boolean screenReceiverRegistered=false;
     private final BroadcastReceiver screenReceiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent intent){
@@ -598,11 +620,13 @@ public final class MonitorService extends AccessibilityService {
         calibration.closed(PendingCalibration.exists(this));calibrationFeedback("");
         running=true;craftRunning=craftOn;dynamicFruitRunning=dynFruitOn;
         craftRetryAfterElapsed=0;dynamicFruitNextElapsed=0;panelWaiting("");
+        lastCompletedTask=TaskQueue.TaskType.NONE;urgentTask=TaskQueue.TaskType.NONE;
+        TaskQueue.setCurrentTask(this,"队列启动中（策略："+TaskQueue.getPolicy(this).label+"）");
         if(fruitRunner!=null)fruitRunner.resetAlerts();
         long token=generation.incrementAndGet();
         plantRuns.clear();plantRuns.addAll(planned);
-        String startMsg=anyFruit&&craftOn?"大果监测与自动工具制作并行启动中…":craftOn?"自动工具制作模块已启动…":dynFruitOn?"大果监测动态巡检启动中（线性估重模式）…":"正在加载本地识别模型，按各植物间隔轮流巡检…";
-        status(startMsg);notifyStatus(true);
+        String startMsg=anyFruit&&craftOn?"任务队列启动（"+TaskQueue.getPolicy(this).label+" · 大果+加工协同）":craftOn?"自动工具制作模块已启动…":dynFruitOn?"大果监测动态巡检启动中（线性估重模式）…":"正在加载本地识别模型，按各植物间隔轮流巡检…";
+        status(startMsg);notifyStatus(true);CloudSync.notifyUpdated(this);
         worker.execute(()->{
             if(!running||generation.get()!=token)return;
             outsideManagement=false;
@@ -611,7 +635,7 @@ public final class MonitorService extends AccessibilityService {
             main.post(()->submitCycle(token));
         });
     }
-    public void stopMonitor(String reason) {running=false;craftRunning=false;dynamicFruitRunning=false;panelWaiting("");generation.incrementAndGet();for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(s.p.getBoolean("harvest_inflight",false))s.p.edit().putBoolean("harvest_review",true).apply();}calibration.cancelCapture();main.removeCallbacks(tick);if(settings!=null)settings.p.edit().remove("management_wait_status").apply();status(reason);notifyStatus(false);}
+    public void stopMonitor(String reason) {running=false;craftRunning=false;dynamicFruitRunning=false;urgentTask=TaskQueue.TaskType.NONE;panelWaiting("");generation.incrementAndGet();TaskQueue.setCurrentTask(this,"已停止");for(PlantProfile plant:PlantCatalog.get(this).list()){SettingsStore s=new SettingsStore(this,plant);if(s.p.getBoolean("harvest_inflight",false))s.p.edit().putBoolean("harvest_review",true).apply();}calibration.cancelCapture();main.removeCallbacks(tick);if(settings!=null)settings.p.edit().remove("management_wait_status").apply();status(reason);notifyStatus(false);CloudSync.notifyUpdated(this);}
     public void requestDelayedStart(long delay) {
         if(DeviceRole.viewer(this))return;
         stopMonitor("请切回游戏，稍后开始运行");notifyStatus(true);long token=generation.get();
@@ -661,7 +685,10 @@ public final class MonitorService extends AccessibilityService {
             long craftDueWall=craftActive?Math.max(craftCfg.nextDueAt(),craftRetryAfterElapsed>nowElapsed?(nowWall+(craftRetryAfterElapsed-nowElapsed)):0):Long.MAX_VALUE;
             String craftSubject=craftActive?("工具："+craftCfg.activePreset().name):"自动工具";
 
-            ModuleSchedule.Decision decision=ModuleSchedule.decide(
+            TaskQueue.TaskType takeUrgent=urgentTask;
+            urgentTask=TaskQueue.TaskType.NONE;
+            TaskQueue.Decision decision=TaskQueue.decide(
+                TaskQueue.getPolicy(this),lastCompletedTask,takeUrgent,
                 fruitActive,fruitDue,fruitSubject,
                 fruitActive&&managementWatch.active(),fruitActive?managementWatch.remaining(nowElapsed):0,
                 craftActive,craftDueWall,craftSubject,
@@ -671,16 +698,22 @@ public final class MonitorService extends AccessibilityService {
             if(decision.action==ModuleSchedule.Action.NONE){stopMonitor("所有模块均已停止");return;}
             if(decision.action==ModuleSchedule.Action.WAIT){
                 if(!fruitActive&&craftActive&&craftDueWall-nowWall>120_000L)closeModels();
+                TaskQueue.setCurrentTask(this,"排队等待 · 下一项："+decision.subject);
                 scheduleNext(token,decision.waitUntilElapsed,decision.subject);
                 return;
             }
 
             if(decision.action==ModuleSchedule.Action.RUN_CRAFT){
                 panelWaiting("");
+                String toolName=craftCfg.activePreset().displayName();
+                TaskQueue.setCurrentTask(this,"正在执行：自动加工 · "+toolName);
+                CloudSync.notifyUpdated(this);
                 try{
                     if(CraftPreset.MODE_OCR.equals(craftCfg.activePreset().locateMode))ensureOcr();
                     CraftRunner.Outcome outcome=craftRunner.runScheduled(craftHost,token,fruitActive);
                     craftRetryAfterElapsed=0;
+                    lastCompletedTask=TaskQueue.TaskType.CRAFT;
+                    TaskQueue.recordCompleted(this,"✓ 自动加工 · "+toolName);
                     if(outcome.finishedAll)craftRunning=false;
                     if(outcome.shouldReenterManagement&&fruitActive){
                         outsideManagement=true;
@@ -691,9 +724,12 @@ public final class MonitorService extends AccessibilityService {
                 }catch(CancellationException ignored){return;}
                 catch(ScriptEngine.TargetNotFoundException|ScriptEngine.InsufficientMaterialException|ScriptEngine.SafetyAbortException stopCraft){
                     craftRunning=false;
-                    craftCfg.setStatus("已安全暂停："+message(stopCraft));
-                    status("自动工具已安全暂停："+message(stopCraft));
-                    main.post(()->showAlert("自动加工已安全暂停",message(stopCraft),false));
+                    String msg=message(stopCraft);
+                    craftCfg.setStatus("已安全暂停："+msg);
+                    TaskQueue.recordCompleted(this,"⚠ 自动加工暂停："+toolName);
+                    status("自动工具已安全暂停："+msg);
+                    CloudSync.craftAlert(this,"craft_paused",toolName,"自动加工已安全暂停",msg);
+                    main.post(()->showAlert("自动加工已安全暂停",msg,false));
                 }catch(OutOfMemoryError oom){
                     closeModels();
                     craftRetryAfterElapsed=SystemClock.elapsedRealtime()+15_000L;
@@ -703,7 +739,8 @@ public final class MonitorService extends AccessibilityService {
                     status("自动工具："+message(e));
                     craftRetryAfterElapsed=SystemClock.elapsedRealtime()+(ManagementWatch.unavailable(e)?5_000L:30_000L);
                 }
-                if(running&&generation.get()==token)scheduleNext(token,SystemClock.elapsedRealtime()+500,fruitActive?"恢复大果监测":craftSubject);
+                CloudSync.notifyUpdated(this);
+                if(running&&generation.get()==token)scheduleNext(token,SystemClock.elapsedRealtime()+500,fruitActive?"排队切回大果监测":craftSubject);
                 return;
             }
 
@@ -714,11 +751,15 @@ public final class MonitorService extends AccessibilityService {
                 boolean success=false;
                 Exception failure=null;
                 FruitMonitorSettings fruitCfg=new FruitMonitorSettings(this);
+                TaskQueue.setCurrentTask(this,"正在执行：大果监测（"+fruitCfg.enabledRules().size()+" 种植株）");
+                CloudSync.notifyUpdated(this);
                 try{
                     ensureOcr();
-                    fruitRunner.runScan(craftHost,token,false);
+                    FruitMonitorRunner.ScanResult scanRes=fruitRunner.runScan(craftHost,token,false);
                     managementSeen();
                     success=true;
+                    lastCompletedTask=TaskQueue.TaskType.FRUIT;
+                    TaskQueue.recordCompleted(this,"✓ 大果监测 · "+scanRes.readings.size()+" 颗"+(scanRes.alertCount>0?"（★"+scanRes.alertCount+" 达标）":""));
                     main.post(()->{if(liveLog!=null)liveLog.refreshRows();});
                 }catch(CancellationException ignored){return;}
                 catch(OutOfMemoryError e){
@@ -733,6 +774,7 @@ public final class MonitorService extends AccessibilityService {
                     long end=SystemClock.elapsedRealtime();
                     long intervalMs=fruitCfg.scanIntervalSec()*1000L;
                     dynamicFruitNextElapsed=success?(started+intervalMs):(end+Math.min(15_000L,intervalMs));
+                    CloudSync.notifyUpdated(this);
                     if(running&&generation.get()==token){
                         if(ManagementWatch.unavailable(failure)||managementWatch.active())managementMissing(end,failure);
                         long next=dynamicFruitNextElapsed;

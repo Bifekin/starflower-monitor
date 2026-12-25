@@ -1,18 +1,18 @@
 package com.starflower.monitor;
 
 import java.io.*;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
-import javax.net.ssl.HttpsURLConnection;
 import org.json.*;
 
 final class HistoryTransport {
     static final class Conflict extends IOException {Conflict(){super("记录已被其他设备修改，请主动同步后重新确认");}}
     static JSONObject request(HistoryConfig cfg,String path,JSONObject payload)throws Exception{
-        String root=CloudReading.serverUrl(cfg.url),code=cfg.code();if(!code.matches("[A-Za-z0-9_-]{24,256}"))throw new IOException("连接码未确认，请检查连接设置");
+        String root=CloudReading.serverUrl(cfg.url),code=cfg.code();SyncLink.validateKey(code);
         if(!cfg.current())throw new IOException("统计连接已切换");
-        HttpsURLConnection c=(HttpsURLConnection)new URL(root+path).openConnection();
+        HttpURLConnection c=(HttpURLConnection)new URL(root+path).openConnection();
         try{
             c.setConnectTimeout(5000);c.setReadTimeout(5000);c.setInstanceFollowRedirects(false);c.setRequestMethod(payload==null?"GET":"POST");c.setRequestProperty("Accept","application/json");c.setRequestProperty("Authorization","Bearer "+code);
             if(payload!=null){byte[] bytes=payload.toString().getBytes(StandardCharsets.UTF_8);if(bytes.length>128*1024)throw new IOException("上传数据超过限制");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setFixedLengthStreamingMode(bytes.length);try(OutputStream out=c.getOutputStream()){out.write(bytes);}}

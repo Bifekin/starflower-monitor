@@ -12,9 +12,49 @@ function render(){
   const d=list.find(d=>d.deviceId===$("device").value);$("plants").replaceChildren();$("summary").replaceChildren();
   if(!d){$("summary").append(node("p","等待平板首次上传数据。"));return;}
   const online=d.online;$("connection").textContent=online?"平板在线":"平板暂未更新";$("connection").className=`badge ${online?"online":"offline"}`;
-  $("summary").append(node("h2",d.monitoring?"正在照看农场":"监测已停止"),node("p",d.status||"等待状态"),node("p",`最后上传：${time(d.receivedAt)}`,"note"));
+  $("summary").append(node("h2",d.monitoring?"挂机运行中":"当前待命"),node("p",d.status||"等待状态"),node("p",`最后上传：${time(d.receivedAt)}`,"note"));
   if(!online)$("summary").append(node("p","以下保留上次读数，当前状态待平板重新上传。","warning"));
-  for(const p of d.plants){
+
+  if(d.queue){
+    const qc=node("section",undefined,"card");
+    qc.append(node("h2",`任务队列 · ${d.queue.policyLabel||"有序队列"}`),node("p",`▶ ${d.queue.currentTask||"待命"}`,"maturity"));
+    for(const item of (d.queue.items||[]))qc.append(node("p",item));
+    if(d.queue.recent&&d.queue.recent.length){
+      qc.append(node("p","最近完成："+d.queue.recent.slice(0,3).join(" | "),"note"));
+    }
+    $("plants").append(qc);
+  }
+  if(d.craft&&d.craft.enabled){
+    const cc=node("section",undefined,"card");
+    cc.append(node("h2",`自动加工 · ${d.craft.toolName}`),node("p",d.craft.countdown,"weight"),node("p",`已完成 ${d.craft.completedRounds} 轮 · ${d.craft.lastStatus}`,"note"));
+    $("plants").append(cc);
+  }
+  if(d.fruitV2&&d.fruitV2.length){
+    for(const p of d.fruitV2){
+      const card=node("section",undefined,"card"),heading=node("div",undefined,"plant-title");
+      const meta=p.cardType==="single"?`固定单果 · 共 ${p.fruits.length} 颗`:`多果/可变 · 共 ${p.cardCount} 株 ${p.fruits.length} 颗`;
+      heading.append(node("h2",p.name),node("span",`${meta} · ≥${kg(p.thresholdKg)}${p.enabled?"":" · 未启用"}`));card.append(heading);
+      if(!p.fruits.length){card.append(node("p","暂无读数","note"));}
+      for(const f of p.fruits){
+        const row=node("div",undefined,"fruit"),values=node("div",undefined,"readings");
+        row.style.gridTemplateColumns="92px 1fr";
+        row.append(node("span",f.slotLabel,f.aboveThreshold?"slot warning":"slot"));
+        if(f.state==="mature"){
+          values.append(node("span",kg(f.weight),"weight"),node("span","已成熟","maturity"));
+          if(f.aboveThreshold)values.append(node("span","★大果","warning"));
+        }else if(f.state==="growing"){
+          values.append(node("span",kg(f.weight),"weight"),node("span",f.maturity===null?"—":`${f.maturity}%`,"maturity"),node("span",`估 ${kg(f.estimate)}`,"estimate"));
+          if(f.aboveThreshold)values.append(node("span","★达标","warning"));
+        }else{
+          values.append(node("span",states[f.state]||"待确认","state"));
+        }
+        row.append(values,node("span",`时间：${time(f.observedAt)}`,"time"));card.append(row);
+      }
+      $("plants").append(card);
+    }
+    return;
+  }
+  for(const p of (d.plants||[])){
     const card=node("section",undefined,"card"),heading=node("div",undefined,"plant-title");heading.append(node("h2",p.name),node("span",`${p.capacity} 个果位 · ${p.mode==="node"?"节点追踪":"重量巡检"}${p.enabled?"":" · 未启用"}`));card.append(heading);
     for(const f of p.fruits){
       const row=node("div",undefined,"fruit"),values=node("div",undefined,"readings");row.append(node("span",f.slot,"slot"));
@@ -31,7 +71,7 @@ async function refresh(){
   try{
     const r=await fetch("/api/status",{headers:{Authorization:`Bearer ${token}`},cache:"no-store",signal:active.signal});
     if(id!==requestId)return;
-    if(r.status===401){disconnect();$("notice").textContent="查看码不正确，请重新输入。";return;}
+    if(r.status===401){disconnect();$("notice").textContent="同步口令不正确，请重新输入。";return;}
     if(!r.ok)throw new Error("network");const next=await r.json();if(id!==requestId)return;
     data=next;failures=0;$("notice").textContent="";$("login").hidden=true;$("dashboard").hidden=false;render();
   }catch(e){if(id!==requestId)return;failures++;$("notice").textContent="暂时连不上服务器，保留上次读数，稍后重试。";}
