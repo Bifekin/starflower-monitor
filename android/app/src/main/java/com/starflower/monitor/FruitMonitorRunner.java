@@ -514,6 +514,13 @@ public final class FruitMonitorRunner {
                     Bitmap out=frame;frame=null;return out;
                 }
             }
+            // Step 2.5: If accidentally left inside 「发射器」 overlay, cleanly tap top-left ← back to farm main screen.
+            if(isLauncherOverlay(host.ocr(),frame)){
+                host.status("大果监测 · 检测到「发射器」界面，自动退出回到农场…");
+                tapTopLeftBack(host,regions,expectedW,expectedH,token,pkg);
+                frame.recycle();frame=null;
+                frame=captureChecked(host,expectedW,expectedH,token,pkg);
+            }
             // Step 3: Standing in the farm (e.g. right after CraftRunner finished & returned via 回家, or fresh start)?
             // Automatically walk from deterministic 回家 launchpad -> wooden 门牌 -> open 「植株管理」!
             if(!isBlockedOverlayPage(host.ocr(),frame)){
@@ -548,6 +555,29 @@ public final class FruitMonitorRunner {
         return null;
     }
 
+    /** Detect if the Quick-Eject 「发射器」 overlay is open so we can exit it cleanly via top-left ←. */
+    private boolean isLauncherOverlay(OcrEngine ocr,Bitmap frame){
+        try{
+            Rect topLeft=new Rect(0,0,Math.round(frame.getWidth()*0.32f),Math.round(frame.getHeight()*0.14f));
+            Bitmap crop=FrameOps.crop(frame,topLeft);
+            try{
+                return ScriptEngine.containsAny(ocr.lines(crop),0.52,"发射器");
+            }finally{crop.recycle();}
+        }catch(Exception ignored){
+            return false;
+        }
+    }
+
+    private void tapTopLeftBack(AutomationHost host,Map<String,Rect> fruitRegions,int w,int h,long token,String pkg) throws Exception {
+        Rect back=fruitRegions.get(FruitStep.MANAGE_EXIT.key);
+        if(back==null){
+            int bx=Math.round(w*0.038f),by=Math.round(h*0.057f);
+            back=new Rect(bx-24,by-24,bx+24,by+24);
+        }
+        host.tap(back,token,pkg);
+        host.sleep(900,token,pkg);
+    }
+
     /** Guard against auto-walking if an unrelated modal/warehouse/craft submit page is currently open. */
     private boolean isBlockedOverlayPage(OcrEngine ocr,Bitmap frame){
         try{
@@ -565,8 +595,9 @@ public final class FruitMonitorRunner {
     /**
      * Closed-loop Farm -> 门牌 -> 植株管理 entry for hands-free dual-module TaskQueue handoff:
      *  ① Tap 回家复位 (deterministic launchpad spawn facing forward)
-     *  ② Hold virtual joystick forward-right (~1s) right up to the wooden 门牌
+     *  ② Hold virtual joystick forward-right (~1.2s) right up to the wooden 门牌 (signpost acts as natural backstop)
      *  ③ Tap magnifying-glass interact button -> OCR-verify 「植株管理」 on 门牌 -> enter!
+     *  (If wind/drift accidentally triggers 「发射器」, exits 「发射器」 cleanly before retrying.)
      */
     private Bitmap tryEnterManagementFromFarm(
         AutomationHost host,Map<String,Rect> fruitRegions,
@@ -585,15 +616,15 @@ public final class FruitMonitorRunner {
             interactRect=new Rect(ix-30,iy-30,ix+30,iy+30);
         }
         float joyX1=expectedW*0.175f,joyY1=expectedH*0.766f;
-        float joyX2=expectedW*0.232f,joyY2=expectedH*0.706f;
+        float joyX2=expectedW*0.245f,joyY2=expectedH*0.725f;
 
         for(int attempt=0;attempt<2;attempt++){
             host.status("大果监测 · 正在从农场自动前往门牌（第"+(attempt+1)+"/2次）…");
             host.tap(resetRect,token,pkg);
-            host.sleep(950,token,pkg);
-            // Walk forward-right toward wooden 门牌 (860ms ramp + 140ms endpoint hold = deterministic arrival)
-            host.swipe(joyX1,joyY1,joyX2,joyY2,860,token,pkg);
-            host.sleep(500,token,pkg);
+            host.sleep(1050,token,pkg);
+            // Walk forward-right cleanly into the wooden 门牌 pocket (1060ms ramp + 140ms hold = 1200ms)
+            host.swipe(joyX1,joyY1,joyX2,joyY2,1060,token,pkg);
+            host.sleep(550,token,pkg);
             host.tap(interactRect,token,pkg);
             host.sleep(1050,token,pkg);
 
@@ -612,6 +643,9 @@ public final class FruitMonitorRunner {
                     if(verifyOnPlantManagement(host.ocr(),frame,fruitRegions.get(FruitStep.LIST_AREA.key))){
                         Bitmap out=frame;frame=null;return out;
                     }
+                }else if(isLauncherOverlay(host.ocr(),frame)){
+                    host.status("大果监测 · 误触发发射器，退出后重试前往门牌…");
+                    tapTopLeftBack(host,fruitRegions,expectedW,expectedH,token,pkg);
                 }
             }finally{
                 if(frame!=null&&!frame.isRecycled())frame.recycle();
