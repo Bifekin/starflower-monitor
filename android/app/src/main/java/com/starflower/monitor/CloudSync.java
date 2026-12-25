@@ -208,7 +208,7 @@ public final class CloudSync {
         }
         MonitorService service=MonitorService.instance;
         try{if(alertFailed||CloudAlertOutbox.first(context,revision)!=null){schedule(15000);return;}}catch(JSONException ignored){}
-        if(!pending.isEmpty())schedule(2500);else if(service!=null&&service.isConnected())schedule(45000);
+        if(!pending.isEmpty())schedule(2500);else if(service!=null&&service.isConnected())schedule(PowerPolicy.CLOUD_IDLE_HEARTBEAT_MS);
     }
 
     static void request(String address,String secret,byte[] data)throws Exception{
